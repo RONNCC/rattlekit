@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Permissions the build-chain example's main window needs.",
+  "windows": ["main"],
+  "permissions": ["allow-ping", "core:default"]
+}

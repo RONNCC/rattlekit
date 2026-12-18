@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattler/main/schema/rattler.schema.json",
+  "productName": "build-chain",
+  "version": "0.0.1",
+  "identifier": "com.example.build-chain",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": null,
+    "beforeBuildCommand": "",
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "title": "build-chain", "width": 480, "height": 320, "resizable": true }
+    ],
+    "security": {
+      "csp": null,
+      "capabilities": [
+        "capabilities/default.json",
+        {
+          "identifier": "inline",
+          "description": "Exercises inline capability parsing at build time.",
+          "windows": ["main"],
+          "permissions": ["allow-ping", "core:default"]
+        }
+      ]
+    }
+  },
+  "bundle": { "active": false, "targets": "all", "icon": [] }
+}

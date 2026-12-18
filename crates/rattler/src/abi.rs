@@ -101,6 +101,9 @@ unsafe extern "C" fn host_emit(
     if let Some(sink) = EVENT_SINK.get() {
         sink(event, payload);
     }
+    // Also reach the webview when the app runtime installed an emitter.
+    let payload = serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
+    let _ = crate::event::emit_to_frontend(event, payload);
     RATTLER_OK
 }
 

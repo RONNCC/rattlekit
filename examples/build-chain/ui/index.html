@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>build-chain</title>
+  </head>
+  <body>
+    <h1>build-chain</h1>
+    <!-- run.sh greps this marker in the host binary to prove the asset is embedded. -->
+    <p id="marker">build-chain-marker-7f3a</p>
+    <button id="ping">ping</button>
+    <p id="output"></p>
+    <script>
+      document.getElementById("ping").addEventListener("click", () => {
+        window.rattler
+          .invoke("ping", { at: Date.now() })
+          .then((reply) => {
+            document.getElementById("output").textContent = JSON.stringify(reply);
+          })
+          .catch((err) => {
+            document.getElementById("output").textContent = `error: ${err}`;
+          });
+      });
+    </script>
+  </body>
+</html>

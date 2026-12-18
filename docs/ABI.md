@@ -45,6 +45,17 @@ int  rattler_dispatch(const char *command, size_t command_len,
 
 The host calls `rattler_app_init` once, `rattler_dispatch` for every command, and `rattler_app_shutdown` at exit.
 
+## Building the backend
+
+Rattle's toolchain is Bazel-driven, and the backend is a **library** with no `main`, so it is built as exports joined into the host image, not as a binary:
+
+- `rattle_exports`: exports the `#[no_mangle] extern "C"` functions (`rattler_app_init`, `rattler_dispatch`, ...) from the Rattle sources.
+- `rattle_join`: links those objects into the host executable or shared object.
+
+The Rattle side writes the C contract by hand with `extern "C"` declarations (as `backend/src/main.rt` does) and mirrors `rattler_host` as a `#[repr(C)]` struct. Rattle's `extern "Rust"` path is an alternative for calling Rust items directly, with `rattle shims` generating type-checked Rust shims.
+
+Rattle currently targets x86-64 Linux only, which is why `abi.rs` compiles the real symbols only on `target_os = "linux"`.
+
 ## Two-phase buffer protocol
 
 `rattler_dispatch` writes its JSON result through a caller-provided buffer:
