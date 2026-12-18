@@ -1,7 +1,7 @@
 //! Proc macros for Rattler.
 //!
-//! `generate_context!` reads `rattler.json` at compile time and embeds the
-//! configuration plus the frontend assets in the binary. `generate_handler!`
+//! [`generate_context!`] reads `rattler.json` at compile time and embeds the
+//! configuration plus the frontend assets in the binary. [`generate_handler!`]
 //! turns a list of command functions into the IPC dispatch closure.
 //!
 //! Proc macros cannot emit `cargo:rerun-if-changed`; the app's build script
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use rattler_config::config::Config;
+use rattler_config::Config;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Path as CommandPath, Token};
@@ -42,7 +42,8 @@ pub fn generate_context(_input: TokenStream) -> TokenStream {
 /// Expands to an IPC dispatch closure over the given command paths.
 ///
 /// Each command is matched by the last segment of its path, e.g. `greet` for
-/// `commands::greet`.
+/// `commands::greet`. Command functions take an [`Invoke`] and return an
+/// [`InvokeResponse`].
 ///
 /// ```ignore
 /// use rattler::ipc::{Invoke, InvokeResponse};
@@ -62,8 +63,8 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 
 fn expand_context() -> syn::Result<TokenStream2> {
     let config_path = config_path()?;
-    let config = Config::from_path(&config_path)
-        .map_err(|err| syn::Error::new(Span::call_site(), err))?;
+    let config =
+        Config::from_path(&config_path).map_err(|err| syn::Error::new(Span::call_site(), err))?;
     let raw = std::fs::read_to_string(&config_path).map_err(|err| {
         syn::Error::new(
             Span::call_site(),
@@ -75,7 +76,7 @@ fn expand_context() -> syn::Result<TokenStream2> {
     Ok(quote! {
         $crate::Context::new(
             serde_json::from_str(#raw)
-                .expect("generate_context!: rattler.json is not valid JSON"),
+                .expect("generate_context!: embedded rattler.json does not match the config schema"),
             #assets,
         )
     })
@@ -121,24 +122,25 @@ fn assets(config_path: &Path, config: &Config) -> syn::Result<TokenStream2> {
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let entries = files.iter().map(|(key, path)| {
-        let path = path.to_string_lossy().into_owned();
+        // include_bytes! wants a portable path; forward slashes work on every target.
+        let path = path.to_string_lossy().replace('\\', "/");
         quote! { (#key, include_bytes!(#path) as &'static [u8]) }
     });
 
     Ok(quote! { &[ #(#entries),* ] })
 }
 
-/// Collect `(url path, file path)` for every file under `dir`, sorted by the
-/// caller. The URL path is relative to `root` with a leading `/`.
+/// Collect `(url path, file path)` for every file under `dir`. The URL path is
+/// relative to `root`, with a leading `/`.
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
             walk(root, &path, out)?;
         } else if path.is_file() {
-            let rel = path.strip_prefix(root).map_err(|err| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, err)
-            })?;
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
             let key = rel
                 .components()
                 .map(|component| component.as_os_str().to_string_lossy())
@@ -175,7 +177,7 @@ fn expand_handler(input: TokenStream2) -> syn::Result<TokenStream2> {
             ));
         }
         arms.push(quote! {
-            #name => $crate::ipc::wrap_command(#path, invoke),
+            #name => #path(invoke),
         });
     }
 

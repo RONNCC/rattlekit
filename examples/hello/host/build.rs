@@ -1,3 +1,3 @@
 fn main() {
-    rattler_build::build::build();
+    rattler_build::build();
 }

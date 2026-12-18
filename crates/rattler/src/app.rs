@@ -23,6 +23,18 @@ impl Context {
         Self { config, assets }
     }
 
+    /// Parses a `rattler.json` document produced by `generate_context!`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `raw` is not a valid `rattler.json`, which means the
+    /// config was not validated at build time.
+    pub fn from_json(raw: &str, assets: &'static [(&'static str, &'static [u8])]) -> Self {
+        let config =
+            serde_json::from_str(raw).expect("generate_context!: rattler.json is not valid");
+        Self::new(config, assets)
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
@@ -135,11 +147,12 @@ impl App {
             })
         };
 
-        let mut webview = WebviewAttributes::default();
-        webview.url = "rattler://localhost/".into();
-        webview.initialization_script = vec![assets::BRIDGE_JS.into()];
-        webview.ipc_handler = Some(ipc_handler);
-        webview.custom_protocols = vec![protocol];
+        let webview = WebviewAttributes {
+            url: "rattler://localhost/".into(),
+            initialization_script: vec![assets::BRIDGE_JS.into()],
+            ipc_handler: Some(ipc_handler),
+            custom_protocols: vec![protocol],
+        };
 
         let target_for_run = Arc::clone(&target);
         WryRuntime::new()

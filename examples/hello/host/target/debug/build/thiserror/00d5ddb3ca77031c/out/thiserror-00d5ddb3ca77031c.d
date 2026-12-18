@@ -1,0 +1,14 @@
+/Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/00d5ddb3ca77031c/out/thiserror-00d5ddb3ca77031c.d: /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/lib.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/aserror.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/display.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/var.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/private.rs /Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/812f16db73241650/out/private.rs
+
+/Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/00d5ddb3ca77031c/out/libthiserror-00d5ddb3ca77031c.rlib: /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/lib.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/aserror.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/display.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/var.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/private.rs /Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/812f16db73241650/out/private.rs
+
+/Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/00d5ddb3ca77031c/out/libthiserror-00d5ddb3ca77031c.rmeta: /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/lib.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/aserror.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/display.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/var.rs /Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/private.rs /Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/812f16db73241650/out/private.rs
+
+/Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/lib.rs:
+/Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/aserror.rs:
+/Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/display.rs:
+/Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/var.rs:
+/Users/rghose/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/thiserror-2.0.21/src/private.rs:
+/Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/812f16db73241650/out/private.rs:
+
+# env-dep:OUT_DIR=/Users/rghose/src/priv/rattler/examples/hello/host/target/debug/build/thiserror/812f16db73241650/out

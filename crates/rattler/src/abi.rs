@@ -37,12 +37,14 @@ pub enum AbiError {
 }
 
 /// Receiver for events the backend emits towards the webview.
-static EVENT_SINK: OnceLock<Box<dyn Fn(&str, &[u8]) + Send + Sync>> = OnceLock::new();
+type EventSink = Box<dyn Fn(&str, &[u8]) + Send + Sync>;
+
+static EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
 
 /// Installs the event sink the host's `emit` callback forwards to.
 ///
 /// Only the first sink is kept; later calls are ignored.
-pub fn set_event_sink(sink: Box<dyn Fn(&str, &[u8]) + Send + Sync>) {
+pub fn set_event_sink(sink: EventSink) {
     let _ = EVENT_SINK.set(sink);
 }
 
@@ -116,6 +118,12 @@ unsafe extern "C" fn host_abi_version(_user: *mut c_void) -> u32 {
 pub struct Backend {
     #[cfg(all(target_os = "linux", feature = "backend"))]
     init_code: c_int,
+}
+
+impl Default for Backend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Backend {
@@ -199,6 +207,7 @@ impl Backend {
 ///
 /// `call` receives the output buffer and must write the written (or required)
 /// length into the second argument. It returns an ABI return code.
+#[cfg_attr(not(all(target_os = "linux", feature = "backend")), allow(dead_code))]
 fn dispatch_two_phase<F>(mut call: F) -> Result<Vec<u8>, AbiError>
 where
     F: FnMut(&mut [u8], &mut usize) -> c_int,

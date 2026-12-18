@@ -10,6 +10,8 @@ repository.workspace = true
 default = ["wry"]
 wry = ["dep:rattler-runtime-wry"]
 custom-protocol = []
+# Links a Rattle backend over the C ABI in abi/rattler.h (Linux only).
+backend = []
 
 [dependencies]
 rattler-config = { path = "../rattler-config" }

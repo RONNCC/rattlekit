@@ -1,6 +1,6 @@
 //! End-to-end checks of the `rattler://` asset handler against a real directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rattler::assets::{handle, AssetRequest, AssetResolver, DEFAULT_CSP};
 use rattler_config::config::Config;
@@ -20,10 +20,10 @@ fn fixture(name: &str) -> PathBuf {
     root
 }
 
-fn get(root: &PathBuf, path: &str) -> rattler::assets::AssetResponse {
+fn get(root: &Path, path: &str) -> rattler::assets::AssetResponse {
     handle(
         &AssetRequest::new("GET", "localhost", path),
-        &AssetResolver::DevDir(root.clone()),
+        &AssetResolver::DevDir(root.to_path_buf()),
         &config(),
     )
 }
