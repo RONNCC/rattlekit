@@ -1,0 +1,52 @@
+# Benchmarks
+
+Artifact size, build time, startup and memory for RattleKit next to Tauri 2 and Electron.
+Measured 2026-12-18. Every cell lists where its number came from.
+
+| Metric | RattleKit 0.0.1 (`examples/instrument`) | Tauri 2 (minimal app) | Electron 38.8.6 (minimal app) |
+|---|---|---|---|
+| App | Instrument demo: 4 commands, live events, embedded UI | Static one-page HTML, no bundler | Same one-page HTML, `loadFile` |
+| Artifact size | **2,202,176 B (2.2 MB)** binary, `ls -l target/release/instrument-host` | **6,296,824 B (6.3 MB)** binary, `ls -l target/release/bench-tauri` (Linux arm64, `strip = true`) | **289 MB** package, `du -sh bench-electron-linux-arm64` (`@electron/packager`; 323 MB before pruning dev deps) |
+| Cold build time | **10.6 s** clean release build of the host (97 crates compiled, `cargo build --release`, `Finished in 10.57s`) | **35 s** clean release build (`cargo build --release` into an empty target dir, 254 crates compiled) | **38 s** dependency install (`npm install`: 291 MB `electron`) + **6 s** packaging (`@electron/packager`) |
+| Startup | **156 ms** to first frame (in-page `performance.now()` after double `requestAnimationFrame`, median of 3: 154/156/162), **366 ms** launch→first frame from outside, median of 5 | **82 ms** to window (median of 3: 79/82/112), `xdotool search --name Bench` under Xvfb | **123 ms** to window (median of 3: 109/123/160), same method under Xvfb |
+| RSS, 10 s after launch | **~71.5 MB** (`ps` RSS, median of 3: 71,472/71,472/71,696 kB) | **~150 MB** (median of 3: 150,336/151,976/152,076 kB) | **~566 MB** across the process tree (median of 3: 564,944/566,232/566,608 kB, 12–16 processes) |
+
+## How each number was produced
+
+RattleKit, on the host (macOS arm64, Apple M3 Max, 16 CPUs, 64 GB):
+
+```sh
+cd examples/instrument/host
+RATTLER_CONFIG=../rattler.json cargo build --release
+ls -l target/release/instrument-host
+```
+
+The binary embeds the UI. Startup and RSS were probed with an instrumented copy of the example
+(`/tmp`, the repo examples untouched): the frontend calls a `probe` command on load, and a `paint`
+command after two animation frames. RSS was read with `ps` 10 s after launch.
+
+The workspace builds clean in **9.7 s** (`CARGO_TARGET_DIR=/tmp/... cargo build --release`, 114 crates,
+`real 9.77`), producing a 1.3 MB `rattler` CLI binary.
+
+Tauri and Electron ran in Docker on the same machine (Linux arm64 containers, `rust:1-bookworm`,
+`node:22-bookworm-slim`). Tauri used `libwebkit2gtk-4.1-dev`; Electron used `@electron/packager`
+with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotool`.
+
+## Caveats
+
+- **Cross-OS comparison.** RattleKit runs natively on macOS (WKWebView). Tauri and Electron ran on Linux arm64
+  in containers (WebKitGTK 4.1, Chromium). Same machine and CPU class, different OS and webview.
+  Tauri and Electron binaries for macOS were not built here.
+- **Startup definitions differ.** RattleKit's 156 ms is first frame, measured in the page.
+  Tauri/Electron's window times come from `xdotool` seeing the window under a software X server.
+  These are not exactly the same event.
+- **Build time is cold-start dominated.** Both Rust builds pull the same crate graph from a warm local
+  registry, with no network download.
+
+## Takeaways
+
+- Size: RattleKit's 2.2 MB binary is about a third of Tauri's 6.3 MB (both arm64, both embedding the UI) and about 1/130 of Electron's 289 MB package.
+- Memory: at 10 s RattleKit holds ~71 MB in one process, Tauri ~150 MB in one process, Electron ~566 MB across 12–16 processes.
+- Build: the RattleKit host builds from scratch in 11 s; Tauri's minimal app takes 35 s; Electron needs 38 s of install plus 6 s of packaging, and ships a prebuilt Chromium.
+- Startup: all three reach the screen in well under half a second. RattleKit's 156 ms first frame is not a "3x faster" result: no measured startup number shows a 3x gap.
+- All three reuse or embed a browser engine differently: RattleKit and Tauri render in the OS webview (WKWebView on macOS, WebKitGTK on Linux); Electron bundles Chromium, which is most of its size and memory.
