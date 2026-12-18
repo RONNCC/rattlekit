@@ -1,4 +1,0 @@
-cargo:rerun-if-changed=../rattler.json
-cargo:rerun-if-changed=../capabilities
-cargo:identifier=com.rattlekit.chat
-cargo:product-name=Chat

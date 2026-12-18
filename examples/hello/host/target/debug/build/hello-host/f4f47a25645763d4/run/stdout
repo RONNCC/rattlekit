@@ -1,4 +1,0 @@
-cargo:rerun-if-changed=../rattler.json
-cargo:rerun-if-changed=../capabilities
-cargo:identifier=com.example.hello
-cargo:product-name=hello
