@@ -7,7 +7,7 @@
     "beforeDevCommand": "",
     "devUrl": null,
     "beforeBuildCommand": "",
-    "frontendDist": "../ui"
+    "frontendDist": "ui"
   },
   "app": {
     "windows": [{ "label": "main", "title": "{{name}}", "width": 800, "height": 600, "resizable": true }],

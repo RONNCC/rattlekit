@@ -7,6 +7,7 @@ use rattler_config::config::Config;
 
 use crate::assets::{self, AssetResolver};
 use crate::error::Error;
+use crate::event;
 use crate::ipc::{self, CommandHandler};
 use crate::manager::Manager;
 
@@ -124,6 +125,19 @@ impl App {
                 serve(request, &assets_resolver, &assets_config)
             }),
         };
+
+        {
+            // Events emitted by commands or the backend evaluate in the webview.
+            let target = Arc::clone(&target);
+            event::set_emitter(Box::new(move |event: &event::Event| {
+                let target = target.lock().expect("ipc target lock");
+                if let Some((handle, webview)) = target.as_ref() {
+                    if let Err(error) = handle.evaluate_script(*webview, &event.to_js()) {
+                        eprintln!("rattler: failed to deliver event: {error}");
+                    }
+                }
+            }));
+        }
 
         let ipc_handler = {
             let handler = Arc::clone(&handler);

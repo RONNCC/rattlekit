@@ -73,12 +73,10 @@ fn expand_context() -> syn::Result<TokenStream2> {
     })?;
     let assets = assets(&config_path, &config)?;
 
+    // Proc-macro output cannot contain `$crate` (that only expands inside
+    // `macro_rules!`), so the emitted code names the re-exporting crate directly.
     Ok(quote! {
-        $crate::Context::new(
-            serde_json::from_str(#raw)
-                .expect("generate_context!: embedded rattler.json does not match the config schema"),
-            #assets,
-        )
+        ::rattler::Context::from_json(#raw, #assets)
     })
 }
 
@@ -182,10 +180,10 @@ fn expand_handler(input: TokenStream2) -> syn::Result<TokenStream2> {
     }
 
     Ok(quote! {
-        move |invoke: $crate::ipc::Invoke| -> $crate::ipc::InvokeResponse {
+        move |invoke: ::rattler::ipc::Invoke| -> ::rattler::ipc::InvokeResponse {
             match invoke.command() {
                 #(#arms)*
-                _ => Err($crate::ipc::InvokeError::CommandNotFound),
+                _ => Err(::rattler::ipc::InvokeError::CommandNotFound),
             }
         }
     })

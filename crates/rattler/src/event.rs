@@ -1,5 +1,7 @@
 //! Event bus between backend and webview.
 
+use std::sync::OnceLock;
+
 use serde_json::Value;
 
 use crate::error::Error;
@@ -60,6 +62,34 @@ pub fn emit(sink: &impl EventSink, event: &Event) -> Result<(), Error> {
     sink.evaluate(&event.to_js())
 }
 
+/// Where [`emit_to_frontend`] delivers events. Installed by the app runtime.
+type Emitter = Box<dyn Fn(&Event) + Send + Sync>;
+
+static EMITTER: OnceLock<Emitter> = OnceLock::new();
+
+/// Installs the process-wide emitter. Only the first call is kept.
+pub fn set_emitter(emitter: Emitter) {
+    let _ = EMITTER.set(emitter);
+}
+
+/// Emits an event to the frontend from anywhere in the app: a command
+/// handler, a background thread, or the Rattle backend.
+///
+/// Returns an error when no window is connected yet.
+pub fn emit_to_frontend(name: impl Into<String>, payload: Value) -> Result<(), Error> {
+    deliver(EMITTER.get(), &Event::new(name, payload))
+}
+
+fn deliver(emitter: Option<&Emitter>, event: &Event) -> Result<(), Error> {
+    match emitter {
+        Some(emitter) => {
+            emitter(event);
+            Ok(())
+        }
+        None => Err(Error::Ipc("no frontend connected".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +104,19 @@ mod tests {
             self.0.borrow_mut().push(js.to_string());
             Ok(())
         }
+    }
+
+    #[test]
+    fn delivers_to_emitter_or_errors() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        let emitter: Emitter = Box::new(move |event: &Event| {
+            sink.lock().unwrap().push(event.to_js());
+        });
+        let event = Event::new("tick", json!({"n": 1}));
+        deliver(Some(&emitter), &event).unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(deliver(None, &event).is_err());
     }
 
     #[test]
