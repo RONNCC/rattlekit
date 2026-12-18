@@ -99,6 +99,10 @@ pub struct WindowConfig {
     pub height: u32,
     #[serde(default = "default_resizable")]
     pub resizable: bool,
+    #[serde(default)]
+    pub min_width: Option<u32>,
+    #[serde(default)]
+    pub min_height: Option<u32>,
 }
 
 fn default_label() -> String {
@@ -129,6 +133,8 @@ impl Default for WindowConfig {
             width: default_width(),
             height: default_height(),
             resizable: default_resizable(),
+            min_width: None,
+            min_height: None,
         }
     }
 }
@@ -176,6 +182,14 @@ mod tests {
         assert_eq!(w.title, "Rattler App");
         assert_eq!((w.width, w.height), (800, 600));
         assert!(w.resizable);
+        assert_eq!((w.min_width, w.min_height), (None, None));
+    }
+
+    #[test]
+    fn window_min_size_parses() {
+        let w: WindowConfig =
+            serde_json::from_str(r#"{"minWidth": 640, "minHeight": 420}"#).unwrap();
+        assert_eq!((w.min_width, w.min_height), (Some(640), Some(420)));
     }
 
     #[test]

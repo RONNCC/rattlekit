@@ -402,10 +402,14 @@ fn create_window(
     target: &EventLoopWindowTarget<RuntimeEvent>,
     state: &mut MainState,
 ) -> Result<(), RuntimeError> {
-    let window = WindowBuilder::new()
+    let mut builder = WindowBuilder::new()
         .with_title(attrs.title)
         .with_inner_size(LogicalSize::new(attrs.width, attrs.height))
-        .with_resizable(attrs.resizable)
+        .with_resizable(attrs.resizable);
+    if let (Some(min_width), Some(min_height)) = (attrs.min_width, attrs.min_height) {
+        builder = builder.with_min_inner_size(LogicalSize::new(min_width, min_height));
+    }
+    let window = builder
         .build(target)
         .map_err(|error| RuntimeError::Window(error.to_string()))?;
     state.windows.insert(

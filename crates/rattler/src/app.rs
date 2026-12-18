@@ -177,7 +177,8 @@ impl App {
                             .with_label(window.label.clone())
                             .with_title(window.title.clone())
                             .with_size(window.width, window.height)
-                            .with_resizable(window.resizable),
+                            .with_resizable(window.resizable)
+                            .with_min_size(window.min_width, window.min_height),
                     )
                     .map_err(Error::from_runtime)
                     .and_then(|id| {

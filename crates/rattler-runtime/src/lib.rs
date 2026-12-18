@@ -49,6 +49,10 @@ pub struct WindowAttributes {
     pub height: u32,
     /// Whether the user may resize the window.
     pub resizable: bool,
+    /// Minimum inner width in logical pixels, with `min_height`.
+    pub min_width: Option<u32>,
+    /// Minimum inner height in logical pixels, with `min_width`.
+    pub min_height: Option<u32>,
 }
 
 impl Default for WindowAttributes {
@@ -59,6 +63,8 @@ impl Default for WindowAttributes {
             width: 800,
             height: 600,
             resizable: true,
+            min_width: None,
+            min_height: None,
         }
     }
 }
@@ -86,6 +92,13 @@ impl WindowAttributes {
     /// Sets whether the window is resizable.
     pub fn with_resizable(mut self, resizable: bool) -> Self {
         self.resizable = resizable;
+        self
+    }
+
+    /// Sets the minimum inner size in logical pixels.
+    pub fn with_min_size(mut self, min_width: Option<u32>, min_height: Option<u32>) -> Self {
+        self.min_width = min_width;
+        self.min_height = min_height;
         self
     }
 }

@@ -82,6 +82,16 @@
         "resizable": {
           "description": "Default true.",
           "type": "boolean"
+        },
+        "minWidth": {
+          "description": "Minimum inner width in logical pixels, with minHeight.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "minHeight": {
+          "description": "Minimum inner height in logical pixels, with minWidth.",
+          "type": "number",
+          "exclusiveMinimum": 0
         }
       },
       "additionalProperties": false
