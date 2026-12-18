@@ -1,10 +1,12 @@
 //! Notes app host: a small persisted note store behind the RattleKit IPC bridge.
 //!
 //! State lives in one `Mutex` and is written to `notes.json` in the working
-//! directory after every change, so notes survive a restart.
+//! directory after every change, so notes survive a restart. Writes go through
+//! `notes.json.tmp` and a rename, so a crash never leaves half a file behind.
 
 use std::{
     fs,
+    io::ErrorKind,
     path::PathBuf,
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -37,6 +39,8 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The data file lives in the working directory: the `dirs` crate is not a
+/// dependency here, so there is no per-user data directory to fall back to.
 fn data_file() -> PathBuf {
     std::env::current_dir().unwrap_or_default().join("notes.json")
 }
@@ -77,20 +81,50 @@ fn write_file(store: &Store) -> Result<(), InvokeError> {
         })
         .collect();
     let text = json!({ "next_id": store.next_id, "notes": notes }).to_string();
-    fs::write(data_file(), text)
+    let path = data_file();
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)
+        .and_then(|()| fs::rename(&tmp, &path))
         .map_err(|e| InvokeError::InvalidPayload(format!("cannot write notes: {e}")))
 }
 
-/// Loads the store from disk, seeding three notes when there is no file yet.
-/// Runs once at startup; later failures keep the in-memory store.
-fn load() {
-    let Ok(mut guard) = STORE.lock() else { return };
-    if let Ok(text) = fs::read_to_string(data_file()) {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+/// Loads the store from disk, seeding three notes only when there is no file
+/// yet. A file that exists but does not parse is moved to `notes.json.bak` and
+/// reported; it is never overwritten. Runs once at startup.
+fn load() -> Result<(), String> {
+    let path = data_file();
+    let mut guard = STORE.lock().map_err(|_| "notes store is poisoned".to_string())?;
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            seed(&mut guard);
+            return Ok(());
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let parsed = serde_json::from_str::<Value>(&text)
+        .ok()
+        .filter(|v| v.get("notes").and_then(Value::as_array).is_some());
+    match parsed {
+        Some(v) => {
             *guard = parse_store(&v);
-            return;
+            Ok(())
+        }
+        None => {
+            let backup = path.with_extension("json.bak");
+            fs::rename(&path, &backup)
+                .map_err(|e| format!("cannot move {} to {}: {e}", path.display(), backup.display()))?;
+            Err(format!(
+                "{} is not valid notes data; moved it to {}",
+                path.display(),
+                backup.display()
+            ))
         }
     }
+}
+
+/// Three starter notes, stamped a minute apart so the list has an order.
+fn seed(store: &mut Store) {
     let t = now_ms();
     let seeds = [
         (
@@ -106,7 +140,6 @@ fn load() {
             "oat milk\nlemons\nrye bread\ncoffee beans",
         ),
     ];
-    let mut store = Store { next_id: 1, notes: Vec::new() };
     for (i, (title, body)) in seeds.iter().enumerate() {
         let id = store.next_id;
         store.next_id += 1;
@@ -119,8 +152,9 @@ fn load() {
             updated: stamp,
         });
     }
-    if write_file(&store).is_ok() {
-        *guard = store;
+    if write_file(store).is_err() {
+        // Keep the seeds in memory even if they could not be written.
+        eprintln!("notes: could not write the starter notes");
     }
 }
 
@@ -199,7 +233,11 @@ fn note_create(_invoke: Invoke) -> InvokeResponse {
         updated: t,
     });
     let created = store.notes.last().cloned().expect("just pushed");
-    write_file(&store)?;
+    if let Err(e) = write_file(&store) {
+        store.notes.pop();
+        store.next_id = id;
+        return Err(e);
+    }
     Ok(detail(&created))
 }
 
@@ -213,28 +251,42 @@ fn note_save(invoke: Invoke) -> InvokeResponse {
         .iter_mut()
         .find(|n| n.id == id)
         .ok_or_else(|| InvokeError::InvalidPayload(format!("no note {id}")))?;
+    let previous = (note.title.clone(), note.body.clone(), note.updated);
     note.title = title;
     note.body = body;
     note.updated = now_ms();
     let saved = note.clone();
-    write_file(&store)?;
+    if let Err(e) = write_file(&store) {
+        if let Some(n) = store.notes.iter_mut().find(|n| n.id == id) {
+            n.title = previous.0;
+            n.body = previous.1;
+            n.updated = previous.2;
+        }
+        return Err(e);
+    }
     Ok(json!({ "saved": true, "updated": saved.updated }))
 }
 
 fn note_delete(invoke: Invoke) -> InvokeResponse {
     let id = id_of(&invoke)?;
     let mut store = STORE.lock().map_err(|_| InvokeError::Backend)?;
-    let before = store.notes.len();
-    store.notes.retain(|n| n.id != id);
-    if store.notes.len() == before {
-        return Err(InvokeError::InvalidPayload(format!("no note {id}")));
+    let index = store
+        .notes
+        .iter()
+        .position(|n| n.id == id)
+        .ok_or_else(|| InvokeError::InvalidPayload(format!("no note {id}")))?;
+    let removed = store.notes.remove(index);
+    if let Err(e) = write_file(&store) {
+        store.notes.insert(index, removed);
+        return Err(e);
     }
-    write_file(&store)?;
     Ok(json!({ "deleted": id }))
 }
 
 fn main() -> rattler::Result<()> {
-    load();
+    if let Err(error) = load() {
+        eprintln!("notes: {error}");
+    }
     rattler::Builder::new()
         .invoke_handler(rattler::generate_handler![
             notes_list,

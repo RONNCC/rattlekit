@@ -44,5 +44,10 @@ The bridge is `window.rattler.invoke(command, payload)` (a Promise) and
 ## Where notes persist
 
 The host writes `notes.json` into its working directory (`std::env::current_dir()`
-— `host/` when you run the command above). Delete that file to start over; the
-app seeds three notes on the next launch.
+— `host/` when you run the command above; no per-user data directory is used
+because the `dirs` crate is not a dependency). Writes go through
+`notes.json.tmp` and a rename, so a crash never leaves a half-written file.
+
+Delete that file to start over; the app seeds three notes on the next launch. A
+file that exists but is not valid notes data is moved to `notes.json.bak` at
+startup and reported on stderr; it is never overwritten.

@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "Notes", "width": 1040, "height": 720, "resizable": true }
+      { "label": "main", "title": "Notes", "width": 1040, "height": 720, "resizable": true, "minWidth": 640, "minHeight": 420 }
     ],
     "security": { "csp": null, "capabilities": ["default"] }
   },

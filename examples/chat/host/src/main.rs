@@ -5,7 +5,7 @@
 use std::{
     sync::{Mutex, OnceLock},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rattler::ipc::{Invoke, InvokeError, InvokeResponse};
@@ -20,15 +20,20 @@ struct Conversation {
     id: u64,
     title: String,
     messages: Vec<Message>,
+    updated_at: u64,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 impl Conversation {
     fn new(id: u64, title: &str) -> Self {
-        Self { id, title: title.into(), messages: Vec::new() }
+        Self { id, title: title.into(), messages: Vec::new(), updated_at: now() }
     }
 
     fn summary(&self) -> Value {
-        json!({ "id": self.id, "title": self.title, "count": self.messages.len() })
+        json!({ "id": self.id, "title": self.title, "count": self.messages.len(), "updated_at": self.updated_at })
     }
 }
 
@@ -75,32 +80,32 @@ fn reply_for(text: &str) -> String {
     let known: [(&str, &str); 6] = [
         (
             "chat_send",
-            "chat_send {id, text} appends your message and returns an ack. The reply then arrives \
-             as chat:chunk events, one word at a time, and chat:done closes the stream.",
+            "`chat_send` {id, text} appends your message and returns an ack. The reply then arrives \
+             as `chat:chunk` events, one word at a time, and `chat:done` closes the stream.",
         ),
         (
             "chat_list",
-            "chat_list returns every conversation as {id, title, count}. Titles come from the \
+            "`chat_list` returns every conversation as {id, title, count}. Titles come from the \
              first thing you say in a conversation.",
         ),
         (
             "chat_history",
-            "chat_history {id} returns the stored messages of one conversation, oldest first.",
+            "`chat_history` {id} returns the stored messages of one conversation, oldest first.",
         ),
         (
             "chat_new",
-            "chat_new creates an empty conversation and returns its id. chat_delete {id} removes \
+            "`chat_new` creates an empty conversation and returns its id. `chat_delete` {id} removes \
              one for good.",
         ),
         (
             "emit",
-            "emit is how the host pushes events: rattler::event::emit_to_frontend(name, payload) \
-             from any thread, and the page listens with window.rattler.listen(name, cb).",
+            "`emit` is how the host pushes events: `rattler::event::emit_to_frontend(name, payload)` \
+             from any thread, and the page listens with `window.rattler.listen(name, cb)`.",
         ),
         (
             "invoke",
-            "invoke is the call direction: window.rattler.invoke(command, payload) returns a \
-             Promise. Every command it names must be allow-listed in capabilities/default.json.",
+            "`invoke` is the call direction: `window.rattler.invoke(command, payload)` returns a \
+             Promise. Every command it names must be allow-listed in `capabilities/default.json`.",
         ),
     ];
     for (key, answer) in known {
@@ -110,13 +115,13 @@ fn reply_for(text: &str) -> String {
     }
     if lower.contains('?') {
         return "Good question. I am a demo responder with a small script, so I cannot really \
-                reason about it. Try asking about chat_send, chat_list, chat_history, chat_new, \
-                emit or invoke."
+                reason about it. Try asking about `chat_send`, `chat_list`, `chat_history`, \
+                `chat_new`, `emit` or `invoke`."
             .into();
     }
     format!(
         "You said “{}”. I am a demo responder, not a model: my answers are canned. Try asking \
-         about a RattleKit command such as chat_send, chat_list or emit.",
+         about a RattleKit command such as `chat_send`, `chat_list` or `emit`.",
         text.trim()
     )
 }
@@ -140,8 +145,10 @@ fn chat_new(_invoke: Invoke) -> InvokeResponse {
 
 fn chat_list(_invoke: Invoke) -> InvokeResponse {
     let chat = locked();
-    // Newest first, like every chat sidebar.
-    let list: Vec<Value> = chat.conversations.iter().rev().map(Conversation::summary).collect();
+    // Most recent first, like every chat sidebar.
+    let mut sorted: Vec<&Conversation> = chat.conversations.iter().collect();
+    sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+    let list: Vec<Value> = sorted.into_iter().map(Conversation::summary).collect();
     Ok(json!(list))
 }
 
@@ -179,6 +186,7 @@ fn chat_send(invoke: Invoke) -> InvokeResponse {
             conversation.title = title_for(&text);
         }
         conversation.messages.push(Message { role: "user", text });
+        conversation.updated_at = now();
     }
     // Stream the reply from a plain thread so the invoke returns at once.
     thread::spawn(move || {
@@ -192,6 +200,7 @@ fn chat_send(invoke: Invoke) -> InvokeResponse {
         let mut chat = locked();
         if let Some(conversation) = chat.conversations.iter_mut().find(|c| c.id == id) {
             conversation.messages.push(Message { role: "assistant", text: reply });
+            conversation.updated_at = now();
         }
         drop(chat);
         let _ = rattler::event::emit_to_frontend("chat:done", json!({ "id": id }));

@@ -9,45 +9,50 @@
   <body>
     <main class="sheet">
       <header class="masthead">
-        <div>
-          <h1>Instrument</h1>
-          <p class="sub">A RattleKit demo</p>
-        </div>
+        <h1>Instrument</h1>
         <span class="stamp" aria-label="version 0.0.1">0.0.1</span>
       </header>
 
-      <hr class="rule" />
+      <hr class="rule" role="presentation" />
 
       <section class="ledger" aria-label="Host">
-        <div class="row"><span class="k">host</span><span class="v" id="host">…</span></div>
-        <div class="row"><span class="k">machine</span><span class="v" id="machine">…</span></div>
-        <div class="row"><span class="k">cpus</span><span class="v" id="cpus">…</span></div>
-        <div class="row"><span class="k">webview</span><span class="v" id="webview">…</span></div>
+        <dl class="rows">
+          <div class="row"><dt class="k">system</dt><dd class="v" id="host">--</dd></div>
+          <div class="row"><dt class="k">hostname</dt><dd class="v" id="machine">--</dd></div>
+          <div class="row"><dt class="k">cores</dt><dd class="v" id="cpus">--</dd></div>
+          <div class="row"><dt class="k">webview</dt><dd class="v" id="webview">--</dd></div>
+        </dl>
+        <p class="notice" id="notice" role="status" hidden></p>
       </section>
 
-      <hr class="rule dashed" />
+      <hr class="rule dashed" role="presentation" />
 
       <section class="meter" aria-label="Uptime">
-        <span class="k">uptime (s)</span>
-        <span class="num" id="uptime">0</span>
+        <div class="meter-head">
+          <span class="k" id="uptime-label">app uptime</span>
+          <output class="num" id="uptime" aria-labelledby="uptime-label">--</output>
+        </div>
+        <div class="scale" id="scale" aria-hidden="true"></div>
       </section>
 
-      <hr class="rule dashed" />
+      <hr class="rule dashed" role="presentation" />
 
       <section class="console" aria-label="Commands">
         <form id="greet-form" class="prompt" autocomplete="off">
-          <label class="k" for="name">greet</label>
-          <input id="name" name="name" value="world" spellcheck="false" />
-          <button type="submit">call</button>
+          <label class="k" for="name">name</label>
+          <input id="name" name="name" required maxlength="64" spellcheck="false" />
+          <button type="submit">Greet</button>
         </form>
-        <p class="reply" id="reply" aria-live="polite">“Hello, world!”</p>
+        <p class="reply" id="reply" aria-live="polite">--</p>
       </section>
 
-      <hr class="rule dashed" />
+      <hr class="rule dashed" role="presentation" />
 
       <section class="feed" aria-label="Events" aria-live="off">
-        <div class="feed-head"><span class="k">events</span><span class="k" id="count">0</span></div>
-        <ol id="events"></ol>
+        <div class="feed-head"><span class="k">events</span><span class="k" id="count">0 / 50</span></div>
+        <ol id="events" role="list" tabindex="0" aria-label="Event log">
+          <li class="empty" id="empty">awaiting first tick</li>
+        </ol>
       </section>
     </main>
     <script src="main.js"></script>

@@ -11,9 +11,26 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "Instrument", "width": 980, "height": 720, "resizable": true }
+      {
+        "label": "main",
+        "title": "Instrument",
+        "width": 980,
+        "height": 720,
+        "resizable": true,
+        "minWidth": 520,
+        "minHeight": 420
+      }
     ],
-    "security": { "csp": null, "capabilities": ["default"] }
+    "security": {
+      "csp": "default-src 'self'",
+      "capabilities": [
+        "default"
+      ]
+    }
   },
-  "bundle": { "active": true, "targets": "all", "icon": [] }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": []
+  }
 }

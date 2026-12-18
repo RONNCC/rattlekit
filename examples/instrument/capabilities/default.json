@@ -1,6 +1,13 @@
 {
   "identifier": "default",
   "description": "Permissions the Instrument demo's main window needs.",
-  "windows": ["main"],
-  "permissions": ["allow-greet", "allow-system_info", "allow-uptime", "allow-read_dir", "core:event:default"]
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-greet",
+    "allow-system_info",
+    "allow-uptime",
+    "core:event:default"
+  ]
 }

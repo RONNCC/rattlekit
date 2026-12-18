@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "Chat", "width": 1120, "height": 760, "resizable": true }
+      { "label": "main", "title": "Chat", "width": 1120, "height": 760, "resizable": true, "minWidth": 640, "minHeight": 480 }
     ],
     "security": { "csp": null, "capabilities": ["default"] }
   },

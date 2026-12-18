@@ -11,7 +11,7 @@
       <aside class="sidebar" aria-label="Notes">
         <header class="brand">
           <h1>Notes</h1>
-          <span class="count" id="count" aria-live="polite"></span>
+          <span class="count" id="count"></span>
         </header>
 
         <div class="search">
@@ -39,7 +39,7 @@
         </button>
       </aside>
 
-      <main class="editor" id="editor">
+      <main class="editor is-blank" id="editor">
         <div class="editor-head">
           <input
             id="title"
@@ -51,8 +51,10 @@
           />
           <div class="meta">
             <span id="words" class="words">0 words</span>
-            <span id="saved" class="saved" aria-live="polite"></span>
-            <button id="delete" class="delete" type="button" aria-label="Delete note">
+            <span id="edited" class="edited"></span>
+            <span id="saved" class="saved" aria-hidden="true"></span>
+            <span id="sr-status" class="sr-only" role="status"></span>
+            <button id="delete" class="delete" type="button" aria-label="Delete note" title="Delete note">
               <svg viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5 5 13h6l.5-8.5" />
               </svg>
@@ -60,8 +62,20 @@
           </div>
         </div>
 
-        <div class="confirm" id="confirm" hidden>
-          <p>Delete this note? This cannot be undone.</p>
+        <div class="error" id="error" role="alert" hidden>
+          <p id="error-text"></p>
+          <button id="error-retry" type="button" hidden>Retry</button>
+        </div>
+
+        <div
+          class="confirm"
+          id="confirm"
+          role="alertdialog"
+          aria-labelledby="confirm-text"
+          hidden
+        >
+          <p id="confirm-text">Delete this note? This cannot be undone.</p>
+          <p class="confirm-error" id="confirm-error" hidden></p>
           <div class="confirm-actions">
             <button id="confirm-delete" class="danger" type="button">Delete</button>
             <button id="confirm-keep" type="button">Keep</button>
@@ -76,7 +90,7 @@
           spellcheck="true"
         ></textarea>
 
-        <div class="blank" id="blank" hidden>
+        <div class="blank" id="blank">
           <p class="blank-title">No note selected</p>
           <p class="blank-sub">Pick one on the left, or start a new note.</p>
         </div>
