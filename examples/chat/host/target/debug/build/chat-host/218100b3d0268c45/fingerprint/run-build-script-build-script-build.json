@@ -1,0 +1,1 @@
+{"rustc":13383937098559836816,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[15166519370328407258,"build_script_build",false,7587467626554706287]],"local":[{"RerunIfChanged":{"output":"debug/build/chat-host/218100b3d0268c45/run/stdout","paths":["../rattler.json","../capabilities"]}}],"rustflags":[],"config":0,"compile_kind":0}

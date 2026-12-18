@@ -1,0 +1,13 @@
+{
+  "identifier": "default",
+  "description": "Permissions the Notes app's main window needs.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-notes_list",
+    "allow-note_get",
+    "allow-note_create",
+    "allow-note_save",
+    "allow-note_delete",
+    "allow-notes_search"
+  ]
+}

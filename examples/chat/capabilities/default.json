@@ -1,0 +1,13 @@
+{
+  "identifier": "default",
+  "description": "Permissions the Chat demo's main window needs.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-chat-new",
+    "allow-chat-list",
+    "allow-chat-history",
+    "allow-chat-send",
+    "allow-chat-delete",
+    "core:event:default"
+  ]
+}

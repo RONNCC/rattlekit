@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chat</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar" aria-label="Conversations">
+        <header class="brand">
+          <span class="mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 6.5h16M4 12h10M4 17.5h13" />
+            </svg>
+          </span>
+          <span class="brand-name">Chat</span>
+        </header>
+        <button class="new-chat" id="new-chat" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          New chat
+        </button>
+        <nav class="conversations" id="conversations" aria-label="Conversation list">
+          <p class="sidebar-note">Loading…</p>
+        </nav>
+        <footer class="sidebar-foot">
+          <span>RattleKit · 0.0.1</span>
+        </footer>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <h1 id="title">Welcome</h1>
+          <span class="badge" title="Answers come from a local canned script">demo responder</span>
+        </header>
+
+        <section class="transcript" id="transcript" aria-live="polite" aria-label="Messages"></section>
+        <p class="empty" id="empty" hidden>
+          Start a conversation. Every command the page calls is allow-listed, and the reply streams
+          back as events.
+        </p>
+
+        <form class="composer" id="composer">
+          <label class="sr-only" for="input">Message</label>
+          <textarea
+            id="input"
+            rows="1"
+            placeholder="Send a message… (Enter to send, Shift+Enter for a new line)"
+            spellcheck="true"
+          ></textarea>
+          <button id="send" type="submit" class="send" disabled aria-label="Send">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5M6 11l6-6 6 6" />
+            </svg>
+          </button>
+        </form>
+        <p class="hint">Replies are canned, streamed word by word from a background thread.</p>
+      </main>
+    </div>
+    <script src="main.js"></script>
+  </body>
+</html>

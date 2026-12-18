@@ -1,0 +1,1 @@
+cargo:rustc-env=MIME_TYPES_GENERATED_PATH=/Users/rghose/src/priv/rattler/examples/chat/host/target/debug/build/mime_guess/a91e90d95f3ed732/out/mime_types_generated.rs

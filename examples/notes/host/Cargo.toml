@@ -1,0 +1,15 @@
+[package]
+name = "notes-host"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+# Not a member of the rattler workspace: builds like a generated app.
+[workspace]
+
+[dependencies]
+rattler = { path = "../../../crates/rattler" }
+serde_json = "1"
+
+[build-dependencies]
+rattler-build = { path = "../../../crates/rattler-build" }

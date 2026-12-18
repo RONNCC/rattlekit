@@ -1,0 +1,48 @@
+# Notes
+
+A two-pane notes app on RattleKit: searchable list on the left, editor on the
+right. Notes are stored by the Rust host, so they survive a restart.
+
+## What it shows
+
+- Six commands over the IPC bridge: `notes_list`, `note_get`, `note_create`,
+  `note_save`, `note_delete`, `notes_search`. Every one is allow-listed in
+  `capabilities/default.json`.
+- Backend state in a `static Mutex<Store>` in `host/src/main.rs`, persisted as
+  JSON after every change.
+- Debounced saving (400 ms) in the UI; the "saved" indicator appears only
+  after the backend replies.
+- Inline delete confirmation, empty and no-results states, focus rings, and
+  reduced-motion support.
+
+## Layout
+
+```
+notes/
+├── rattler.json               app config (window "main", 1040x720, ui/ as frontend)
+├── capabilities/default.json  what the webview may call
+├── host/                      Rust binary: the note store and its commands
+│   ├── Cargo.toml
+│   ├── build.rs
+│   └── src/main.rs
+└── ui/                        HTML/CSS/JS frontend
+    ├── index.html
+    ├── styles.css
+    └── main.js
+```
+
+## Build and run
+
+```sh
+cd host
+RATTLER_CONFIG=../rattler.json cargo run
+```
+
+The bridge is `window.rattler.invoke(command, payload)` (a Promise) and
+`window.rattler.listen(name, cb)`.
+
+## Where notes persist
+
+The host writes `notes.json` into its working directory (`std::env::current_dir()`
+— `host/` when you run the command above). Delete that file to start over; the
+app seeds three notes on the next launch.

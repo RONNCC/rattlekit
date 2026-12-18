@@ -1,0 +1,3 @@
+host/target/
+host/Cargo.lock
+notes.json

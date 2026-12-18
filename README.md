@@ -35,6 +35,23 @@ rattler dev
 
 `rattler doctor` checks the tools on your machine.
 
+## Examples
+
+Real apps built on the 0.0.1 runtime, each with its own design system:
+
+| Example | Shows |
+|---|---|
+| [`examples/instrument`](examples/instrument) | Live events, system info, uptime, sandboxed directory reads |
+| [`examples/chat`](examples/chat) | Conversation CRUD, streaming replies over events |
+| [`examples/notes`](examples/notes) | Two-pane editor, search, JSON persistence |
+| [`examples/build-chain`](examples/build-chain) | The whole build chain end to end (`run.sh`) |
+
+![The Instrument example: paper-instrument design with live tick events](docs/images/instrument.png)
+
+![The Chat example: ink sidebar and warm paper transcript](docs/images/chat.png)
+
+![The Notes example: editorial two-pane notes app](docs/images/notes.png)
+
 ## Platform support
 
 | OS | Webview | 0.0.1 |

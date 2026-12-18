@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notes</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar" aria-label="Notes">
+        <header class="brand">
+          <h1>Notes</h1>
+          <span class="count" id="count" aria-live="polite"></span>
+        </header>
+
+        <div class="search">
+          <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="M10.5 10.5 14 14" />
+          </svg>
+          <input
+            id="search"
+            type="search"
+            placeholder="Search notes"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Search notes"
+          />
+        </div>
+
+        <ul class="list" id="list" role="listbox" aria-label="Note list"></ul>
+
+        <p class="empty" id="empty" hidden></p>
+
+        <button class="new" id="new" type="button">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+          New note
+        </button>
+      </aside>
+
+      <main class="editor" id="editor">
+        <div class="editor-head">
+          <input
+            id="title"
+            class="title"
+            type="text"
+            placeholder="Untitled"
+            aria-label="Note title"
+            autocomplete="off"
+          />
+          <div class="meta">
+            <span id="words" class="words">0 words</span>
+            <span id="saved" class="saved" aria-live="polite"></span>
+            <button id="delete" class="delete" type="button" aria-label="Delete note">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5 5 13h6l.5-8.5" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="confirm" id="confirm" hidden>
+          <p>Delete this note? This cannot be undone.</p>
+          <div class="confirm-actions">
+            <button id="confirm-delete" class="danger" type="button">Delete</button>
+            <button id="confirm-keep" type="button">Keep</button>
+          </div>
+        </div>
+
+        <textarea
+          id="body"
+          class="body"
+          placeholder="Start writing…"
+          aria-label="Note body"
+          spellcheck="true"
+        ></textarea>
+
+        <div class="blank" id="blank" hidden>
+          <p class="blank-title">No note selected</p>
+          <p class="blank-sub">Pick one on the left, or start a new note.</p>
+        </div>
+      </main>
+    </div>
+    <script src="main.js"></script>
+  </body>
+</html>
