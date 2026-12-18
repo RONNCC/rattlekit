@@ -1,0 +1,297 @@
+//! Backend-agnostic runtime traits for Rattler.
+//!
+//! This crate defines the boundary between the app-facing framework and the
+//! platform runtime (the event loop, windows and webviews). It contains no
+//! platform code: a runtime crate such as `rattler-runtime-wry` implements
+//! [`Runtime`] and supplies a [`RuntimeHandle`] backed by its own event loop.
+
+use std::fmt;
+use std::sync::Arc;
+
+/// Error returned by runtime operations.
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    /// The platform event loop failed to start or run.
+    #[error("event loop error: {0}")]
+    EventLoop(String),
+    /// Creating or operating a window failed.
+    #[error("window error: {0}")]
+    Window(String),
+    /// Creating or operating a webview failed.
+    #[error("webview error: {0}")]
+    Webview(String),
+    /// The work could not be handed to the main thread.
+    #[error("main thread dispatch failed: {0}")]
+    MainThread(String),
+    /// The runtime has already shut down.
+    #[error("runtime has shut down")]
+    Closed,
+}
+
+/// An opaque runtime-assigned window identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowId(pub u32);
+
+/// An opaque runtime-assigned webview identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WebviewId(pub u32);
+
+/// Attributes used to create a window.
+#[derive(Clone, Debug)]
+pub struct WindowAttributes {
+    /// Stable label used to address the window (for example in capabilities).
+    pub label: String,
+    /// Text shown in the window's title bar.
+    pub title: String,
+    /// Initial inner width in logical pixels.
+    pub width: u32,
+    /// Initial inner height in logical pixels.
+    pub height: u32,
+    /// Whether the user may resize the window.
+    pub resizable: bool,
+}
+
+impl Default for WindowAttributes {
+    fn default() -> Self {
+        Self {
+            label: "main".into(),
+            title: String::new(),
+            width: 800,
+            height: 600,
+            resizable: true,
+        }
+    }
+}
+
+impl WindowAttributes {
+    /// Sets the window label.
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// Sets the window title.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Sets the initial inner size in logical pixels.
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+
+    /// Sets whether the window is resizable.
+    pub fn with_resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+}
+
+/// A request for an asset, from a custom protocol or the asset server.
+#[derive(Clone, Debug)]
+pub struct AssetRequest {
+    /// The full request URI, for example `rattler://localhost/index.html`.
+    pub uri: String,
+    /// The HTTP method, for example `GET`.
+    pub method: String,
+}
+
+/// A response served for an [`AssetRequest`].
+#[derive(Clone, Debug)]
+pub struct AssetResponse {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers as `(name, value)` pairs.
+    pub headers: Vec<(String, String)>,
+    /// Response body bytes.
+    pub body: Vec<u8>,
+}
+
+impl AssetResponse {
+    /// Builds a `200 OK` response with the given body and `Content-Type`.
+    pub fn ok(body: impl Into<Vec<u8>>, mime: impl Into<String>) -> Self {
+        Self {
+            status: 200,
+            headers: vec![("content-type".into(), mime.into())],
+            body: body.into(),
+        }
+    }
+}
+
+/// A custom protocol the webview can serve, such as `rattler://`.
+#[derive(Clone)]
+pub struct CustomProtocol {
+    /// Scheme name without the `://` suffix.
+    pub name: String,
+    /// Handler that turns a request into a response.
+    pub handler: Arc<dyn Fn(AssetRequest) -> AssetResponse + Send + Sync>,
+}
+
+impl fmt::Debug for CustomProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomProtocol")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A message posted from webview JavaScript through the IPC bridge.
+#[derive(Clone, Debug)]
+pub struct IpcMessage {
+    /// URI of the page that posted the message.
+    pub uri: String,
+    /// Raw message body, normally a JSON envelope.
+    pub body: String,
+}
+
+/// Attributes used to create a webview.
+#[derive(Default)]
+pub struct WebviewAttributes {
+    /// Initial URL to load.
+    pub url: String,
+    /// Scripts injected before any page content loads.
+    pub initialization_script: Vec<String>,
+    /// Handler for messages posted from JavaScript.
+    pub ipc_handler: Option<Box<dyn Fn(IpcMessage) + Send + Sync>>,
+    /// Custom protocols served to the webview.
+    pub custom_protocols: Vec<CustomProtocol>,
+}
+
+impl fmt::Debug for WebviewAttributes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebviewAttributes")
+            .field("url", &self.url)
+            .field("initialization_script", &self.initialization_script)
+            .field(
+                "ipc_handler",
+                &self.ipc_handler.as_ref().map(|_| "<handler>"),
+            )
+            .field("custom_protocols", &self.custom_protocols)
+            .finish()
+    }
+}
+
+/// Events the runtime reports back to the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeEvent {
+    /// The runtime is exiting.
+    Exit,
+}
+
+/// A `Send + Sync` channel for sending [`RuntimeEvent`]s to the runtime.
+#[derive(Clone)]
+pub struct EventProxy {
+    handler: Arc<dyn Fn(RuntimeEvent) + Send + Sync>,
+}
+
+impl EventProxy {
+    /// Creates a proxy that forwards events to `handler`.
+    pub fn new(handler: impl Fn(RuntimeEvent) + Send + Sync + 'static) -> Self {
+        Self {
+            handler: Arc::new(handler),
+        }
+    }
+
+    /// Sends an event to the runtime.
+    pub fn send(&self, event: RuntimeEvent) -> Result<(), RuntimeError> {
+        (self.handler)(event);
+        Ok(())
+    }
+}
+
+impl fmt::Debug for EventProxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EventProxy")
+    }
+}
+
+/// Operations a runtime exposes to app code running on its event loop.
+pub trait RuntimeBackend: Send + Sync {
+    /// Creates a window and returns its identifier.
+    fn create_window(&self, attrs: WindowAttributes) -> Result<WindowId, RuntimeError>;
+    /// Creates a webview inside `window` and returns its identifier.
+    fn create_webview(
+        &self,
+        window: WindowId,
+        attrs: WebviewAttributes,
+    ) -> Result<WebviewId, RuntimeError>;
+    /// Runs `f` on the runtime's main thread.
+    fn run_on_main_thread(&self, f: Box<dyn FnOnce() + Send>) -> Result<(), RuntimeError>;
+    /// Evaluates `js` in the webview on the runtime's main thread.
+    fn evaluate_script(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError>;
+    /// Returns a proxy for sending events to the runtime.
+    fn event_proxy(&self) -> EventProxy;
+}
+
+/// Cheaply cloneable handle to a running runtime.
+#[derive(Clone)]
+pub struct RuntimeHandle {
+    backend: Arc<dyn RuntimeBackend>,
+}
+
+impl RuntimeHandle {
+    /// Creates a handle around a runtime backend.
+    pub fn new(backend: Arc<dyn RuntimeBackend>) -> Self {
+        Self { backend }
+    }
+
+    /// Creates a window and returns its identifier.
+    pub fn create_window(&self, attrs: WindowAttributes) -> Result<WindowId, RuntimeError> {
+        self.backend.create_window(attrs)
+    }
+
+    /// Creates a webview inside `window` and returns its identifier.
+    pub fn create_webview(
+        &self,
+        window: WindowId,
+        attrs: WebviewAttributes,
+    ) -> Result<WebviewId, RuntimeError> {
+        self.backend.create_webview(window, attrs)
+    }
+
+    /// Runs `f` on the runtime's main thread.
+    pub fn run_on_main_thread(&self, f: Box<dyn FnOnce() + Send>) -> Result<(), RuntimeError> {
+        self.backend.run_on_main_thread(f)
+    }
+
+    /// Evaluates `js` in the webview on the runtime's main thread.
+    pub fn evaluate_script(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError> {
+        self.backend.evaluate_script(webview, js)
+    }
+
+    /// Returns a proxy for sending events to the runtime.
+    pub fn event_proxy(&self) -> EventProxy {
+        self.backend.event_proxy()
+    }
+}
+
+impl fmt::Debug for RuntimeHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RuntimeHandle")
+    }
+}
+
+/// The entry point of a runtime: owns the event loop and runs the app.
+pub trait Runtime: Sized {
+    /// Creates the runtime, normally without starting its event loop.
+    fn new() -> Self;
+    /// Returns a handle to the runtime.
+    fn handle(&self) -> RuntimeHandle;
+    /// Runs the event loop, calling `callback` once the runtime is ready.
+    fn run(self, callback: impl FnOnce(&RuntimeHandle) + 'static) -> Result<(), RuntimeError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn event_proxy_is_send_sync() {
+        assert_send_sync::<EventProxy>();
+    }
+}

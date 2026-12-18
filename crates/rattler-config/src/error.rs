@@ -1,0 +1,32 @@
+//! Configuration error types.
+
+use std::path::PathBuf;
+
+/// Errors raised while loading or validating a `rattler.json`.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// The config file could not be read.
+    #[error("failed to read config file {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The config file is not valid JSON for the schema.
+    #[error("failed to parse config file {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// The app identifier is empty or the placeholder.
+    #[error(
+        "invalid identifier {0:?}: must be non-empty and not the placeholder \"com.rattler.dev\""
+    )]
+    InvalidIdentifier(String),
+    /// A permission id does not follow the 0.0.1 grammar.
+    #[error(
+        "invalid permission id {0:?}: expected allow-<command>, deny-<command> or core:default"
+    )]
+    InvalidPermission(String),
+}

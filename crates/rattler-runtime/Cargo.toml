@@ -1,0 +1,10 @@
+[package]
+name = "rattler-runtime"
+description = "Backend-agnostic runtime traits for Rattler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror = "2"

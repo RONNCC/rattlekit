@@ -1,0 +1,273 @@
+//! App configuration model.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::capability::CapabilityEntry;
+use crate::error::ConfigError;
+
+/// Placeholder identifier that apps must replace.
+pub const DEFAULT_IDENTIFIER: &str = "com.rattler.dev";
+
+/// Parsed `rattler.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Config {
+    /// Allowed so editors can validate the file; ignored when loading.
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub product_name: String,
+    pub version: String,
+    pub identifier: String,
+    #[serde(default)]
+    pub build: BuildConfig,
+    #[serde(default)]
+    pub app: AppConfig,
+    #[serde(default)]
+    pub bundle: BundleConfig,
+}
+
+/// `build` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildConfig {
+    #[serde(default)]
+    pub before_dev_command: String,
+    #[serde(default)]
+    pub dev_url: Option<String>,
+    #[serde(default)]
+    pub before_build_command: String,
+    #[serde(default)]
+    pub frontend_dist: String,
+}
+
+/// `app` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub windows: Vec<WindowConfig>,
+    #[serde(default)]
+    pub security: SecurityConfig,
+}
+
+/// `app.security` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecurityConfig {
+    /// `None` means the builtin strict policy.
+    #[serde(default)]
+    pub csp: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<CapabilityEntry>,
+}
+
+/// `bundle` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleConfig {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub targets: String,
+    #[serde(default)]
+    pub icon: Vec<String>,
+}
+
+impl Default for BundleConfig {
+    fn default() -> Self {
+        Self {
+            active: false,
+            targets: "all".into(),
+            icon: Vec::new(),
+        }
+    }
+}
+
+/// One window declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WindowConfig {
+    #[serde(default = "default_label")]
+    pub label: String,
+    #[serde(default = "default_title")]
+    pub title: String,
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default = "default_resizable")]
+    pub resizable: bool,
+}
+
+fn default_label() -> String {
+    "main".into()
+}
+
+fn default_title() -> String {
+    "Rattler App".into()
+}
+
+fn default_width() -> u32 {
+    800
+}
+
+fn default_height() -> u32 {
+    600
+}
+
+fn default_resizable() -> bool {
+    true
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            label: default_label(),
+            title: default_title(),
+            width: default_width(),
+            height: default_height(),
+            resizable: default_resizable(),
+        }
+    }
+}
+
+impl Config {
+    /// Load and validate `rattler.json` from `path`.
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let config: Config = serde_json::from_str(&text).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Reject empty or placeholder identifiers.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let id = self.identifier.trim();
+        if id.is_empty() || id == DEFAULT_IDENTIFIER {
+            return Err(ConfigError::InvalidIdentifier(self.identifier.clone()));
+        }
+        Ok(())
+    }
+
+    /// The primary window: the first declared one, else the defaults.
+    pub fn default_window(&self) -> WindowConfig {
+        self.app.windows.first().cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_window_uses_defaults() {
+        let w: WindowConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(w, WindowConfig::default());
+        assert_eq!(w.label, "main");
+        assert_eq!(w.title, "Rattler App");
+        assert_eq!((w.width, w.height), (800, 600));
+        assert!(w.resizable);
+    }
+
+    #[test]
+    fn rejects_unknown_fields() {
+        let err = serde_json::from_str::<Config>(
+            r#"{"productName": "a", "version": "0", "identifier": "com.a.b", "bogus": 1}"#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        let err = serde_json::from_str::<WindowConfig>(r#"{"lable": "main"}"#).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn identifier_validation() {
+        let mut c: Config = serde_json::from_str(
+            r#"{"productName": "a", "version": "0", "identifier": "com.a.b"}"#,
+        )
+        .unwrap();
+        assert!(c.validate().is_ok());
+        for bad in ["", "  ", DEFAULT_IDENTIFIER] {
+            c.identifier = bad.into();
+            assert!(matches!(
+                c.validate(),
+                Err(ConfigError::InvalidIdentifier(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn default_window_prefers_first_declared() {
+        let c: Config = serde_json::from_str(
+            r#"{"productName": "a", "version": "0", "identifier": "com.a.b",
+                "app": {"windows": [{"label": "hud", "width": 320}]}}"#,
+        )
+        .unwrap();
+        let w = c.default_window();
+        assert_eq!((w.label.as_str(), w.width, w.height), ("hud", 320, 600));
+
+        let empty: Config = serde_json::from_str(
+            r#"{"productName": "a", "version": "0", "identifier": "com.a.b"}"#,
+        )
+        .unwrap();
+        assert_eq!(empty.default_window(), WindowConfig::default());
+    }
+
+    #[test]
+    fn design_example_round_trips() {
+        const EXAMPLE: &str = r#"{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattler/main/schema/rattler.schema.json",
+  "productName": "my-app",
+  "version": "0.0.1",
+  "identifier": "com.example.myapp",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": null,
+    "beforeBuildCommand": "",
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "my-app", "width": 800, "height": 600, "resizable": true }],
+    "security": { "csp": null, "capabilities": [] }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": [] }
+}"#;
+        let parsed: Config = serde_json::from_str(EXAMPLE).unwrap();
+        assert_eq!(parsed.product_name, "my-app");
+        assert_eq!(parsed.build.frontend_dist, "../ui");
+        assert_eq!(parsed.build.dev_url, None);
+        assert!(parsed.bundle.active);
+        assert_eq!(parsed.app.windows.len(), 1);
+
+        let again: Config = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(parsed, again);
+    }
+
+    #[test]
+    fn from_path_reports_path_context() {
+        let err = Config::from_path("/nonexistent/rattler.json").unwrap_err();
+        assert!(
+            err.to_string().contains("/nonexistent/rattler.json"),
+            "{err}"
+        );
+
+        let dir = std::env::temp_dir().join("rattler-config-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rattler.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let err = Config::from_path(&path).unwrap_err();
+        assert!(err.to_string().contains("rattler.json"), "{err}");
+        assert!(matches!(err, ConfigError::Parse { .. }));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

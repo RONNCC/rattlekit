@@ -1,0 +1,172 @@
+//! Access control for commands and capabilities.
+//!
+//! Default deny: a command runs only when an allow rule matches its window and
+//! no deny rule does. Rules collect from every capability that applies.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use glob::Pattern;
+use rattler_config::capability::{Capability, CapabilityEntry, Permission};
+use rattler_config::config::Config;
+
+use crate::error::Error;
+
+/// What `core:default` grants: the framework's own commands.
+pub const CORE_DEFAULT_COMMANDS: &[&str] = &["event:listen", "event:emit"];
+
+/// One capability's rules, with its window globs compiled.
+#[derive(Debug, Clone)]
+struct Rule {
+    windows: Vec<Pattern>,
+    allow: HashSet<String>,
+    deny: HashSet<String>,
+}
+
+impl Rule {
+    fn new(cap: &Capability) -> Result<Self, Error> {
+        let windows = cap
+            .windows
+            .iter()
+            .map(|w| {
+                Pattern::new(w).map_err(|e| Error::Runtime(format!("bad window glob {w:?}: {e}")))
+            })
+            .collect::<Result<_, _>>()?;
+        let mut allow = HashSet::new();
+        let mut deny = HashSet::new();
+        for permission in &cap.permissions {
+            match permission {
+                Permission::Allow(cmd) => {
+                    allow.insert(cmd.clone());
+                }
+                Permission::Deny(cmd) => {
+                    deny.insert(cmd.clone());
+                }
+                Permission::CoreDefault => {
+                    allow.extend(CORE_DEFAULT_COMMANDS.iter().map(|c| c.to_string()));
+                }
+            }
+        }
+        Ok(Self {
+            windows,
+            allow,
+            deny,
+        })
+    }
+
+    fn matches_window(&self, window: &str) -> bool {
+        self.windows.iter().any(|p| p.matches(window))
+    }
+}
+
+/// Resolved allowlist.
+#[derive(Debug, Default, Clone)]
+pub struct Acl {
+    rules: Vec<Rule>,
+}
+
+impl Acl {
+    /// Build the allowlist from config entries. File references load from
+    /// `capabilities_dir`; a missing or unparseable file is an error, never a skip.
+    pub fn from_config(config: &Config, capabilities_dir: &Path) -> Result<Self, Error> {
+        let mut rules = Vec::new();
+        for entry in &config.app.security.capabilities {
+            let rule = match entry {
+                CapabilityEntry::Inline(cap) => Rule::new(cap)?,
+                CapabilityEntry::Reference(name) => {
+                    let file = if name.ends_with(".json") {
+                        name.clone()
+                    } else {
+                        format!("{name}.json")
+                    };
+                    let path = capabilities_dir.join(file);
+                    let text = std::fs::read_to_string(&path).map_err(|e| {
+                        Error::Runtime(format!("capability {}: {e}", path.display()))
+                    })?;
+                    let cap: Capability = serde_json::from_str(&text).map_err(|e| {
+                        Error::Runtime(format!("capability {}: {e}", path.display()))
+                    })?;
+                    Rule::new(&cap)?
+                }
+            };
+            rules.push(rule);
+        }
+        Ok(Self { rules })
+    }
+
+    /// May `window` run `command`? Deny wins over allow, and no match denies.
+    pub fn resolve(&self, window: &str, command: &str) -> bool {
+        let applicable = || self.rules.iter().filter(|r| r.matches_window(window));
+        if applicable().any(|r| r.deny.contains(command)) {
+            return false;
+        }
+        applicable().any(|r| r.allow.contains(command))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acl(caps: &[Capability]) -> Acl {
+        Acl {
+            rules: caps.iter().map(|c| Rule::new(c).unwrap()).collect(),
+        }
+    }
+
+    fn cap(windows: &[&str], permissions: &[Permission]) -> Capability {
+        Capability {
+            identifier: "test".into(),
+            description: String::new(),
+            windows: windows.iter().map(|w| w.to_string()).collect(),
+            permissions: permissions.to_vec(),
+        }
+    }
+
+    fn allow(cmd: &str) -> Permission {
+        Permission::Allow(cmd.into())
+    }
+
+    fn deny(cmd: &str) -> Permission {
+        Permission::Deny(cmd.into())
+    }
+
+    #[test]
+    fn default_deny_for_unknown_command() {
+        let a = acl(&[]);
+        assert!(!a.resolve("main", "greet"));
+    }
+
+    #[test]
+    fn allows_only_listed_command() {
+        let a = acl(&[cap(&["main"], &[allow("greet")])]);
+        assert!(a.resolve("main", "greet"));
+        assert!(!a.resolve("main", "other"));
+    }
+
+    #[test]
+    fn deny_overrides_allow() {
+        let a = acl(&[
+            cap(&["main"], &[allow("greet")]),
+            cap(&["main"], &[deny("greet")]),
+        ]);
+        assert!(!a.resolve("main", "greet"));
+    }
+
+    #[test]
+    fn glob_window_match() {
+        let a = acl(&[cap(&["*"], &[allow("greet")])]);
+        assert!(a.resolve("settings", "greet"));
+        let exact = acl(&[cap(&["main"], &[allow("greet")])]);
+        assert!(exact.resolve("main", "greet"));
+        assert!(!exact.resolve("settings", "greet"));
+    }
+
+    #[test]
+    fn core_default_expands() {
+        let a = acl(&[cap(&["main"], &[Permission::CoreDefault])]);
+        assert!(a.resolve("main", "event:listen"));
+        assert!(a.resolve("main", "event:emit"));
+        assert!(!a.resolve("main", "greet"));
+    }
+}

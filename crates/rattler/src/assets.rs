@@ -1,0 +1,416 @@
+//! Embedded asset resolution and serving.
+//!
+//! Assets are served over a custom protocol (`rattler://`). The handler is a
+//! pure function of the request and the resolver, so it is cheap to test:
+//! path traversal is rejected before any lookup, and a file lookup can never
+//! leave the configured root.
+
+use std::path::PathBuf;
+
+use percent_encoding::percent_decode_str;
+
+/// The JavaScript bridge injected into every webview.
+pub const BRIDGE_JS: &str = include_str!("../../../assets/bridge.js");
+
+/// Builtin strict CSP used when the app config sets no `csp`.
+pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost";
+
+/// Where assets come from: bytes embedded in the binary, or a directory on disk.
+#[derive(Debug, Clone)]
+pub enum AssetResolver {
+    /// `(path, contents)` pairs keyed by absolute path such as `/index.html`.
+    Embedded(&'static [(&'static str, &'static [u8])]),
+    DevDir(PathBuf),
+}
+
+/// A request as the webview protocol handler sees it.
+#[derive(Debug, Clone)]
+pub struct AssetRequest {
+    pub method: String,
+    pub host: String,
+    pub path: String,
+}
+
+impl AssetRequest {
+    pub fn new(
+        method: impl Into<String>,
+        host: impl Into<String>,
+        path: impl Into<String>,
+    ) -> Self {
+        Self {
+            method: method.into(),
+            host: host.into(),
+            path: path.into(),
+        }
+    }
+}
+
+/// The response handed back to the webview.
+#[derive(Debug, Clone)]
+pub struct AssetResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl AssetResponse {
+    fn plain(status: u16, message: &str) -> Self {
+        Self {
+            status,
+            headers: vec![
+                ("Content-Type".into(), "text/plain; charset=utf-8".into()),
+                ("X-Content-Type-Options".into(), "nosniff".into()),
+            ],
+            body: message.as_bytes().to_vec(),
+        }
+    }
+
+    /// Body text, for tests and simple HTML responses.
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap_or("")
+    }
+}
+
+/// Serve one request from the resolver.
+pub fn handle(
+    request: &AssetRequest,
+    resolver: &AssetResolver,
+    config: &rattler_config::config::Config,
+) -> AssetResponse {
+    let head = request.method.eq_ignore_ascii_case("HEAD");
+    let mut response = serve(request, resolver, config);
+    if head {
+        response.body.clear();
+    }
+    response
+}
+
+fn serve(
+    request: &AssetRequest,
+    resolver: &AssetResolver,
+    config: &rattler_config::config::Config,
+) -> AssetResponse {
+    if !request.method.eq_ignore_ascii_case("GET") && !request.method.eq_ignore_ascii_case("HEAD") {
+        return AssetResponse::plain(405, "method not allowed");
+    }
+    if !host_is_local(&request.host) {
+        return AssetResponse::plain(404, "not found");
+    }
+    let Some(rel) = sanitize_path(&request.path) else {
+        return AssetResponse::plain(404, "not found");
+    };
+
+    let embedded = matches!(resolver, AssetResolver::Embedded(_));
+    // SPA fallback: an extensionless miss (a route, not a file) serves index.html.
+    let found = lookup(&rel, resolver).or_else(|| {
+        let last = rel.rsplit('/').next().unwrap_or("");
+        (!last.contains('.'))
+            .then(|| lookup("index.html", resolver))
+            .flatten()
+    });
+    let Some((path, body)) = found else {
+        return AssetResponse::plain(404, "not found");
+    };
+
+    let mime = mime_for(&path);
+    let mut response = AssetResponse {
+        status: 200,
+        headers: vec![
+            ("Content-Type".into(), mime.clone()),
+            ("X-Content-Type-Options".into(), "nosniff".into()),
+            (
+                "Cache-Control".into(),
+                if embedded { "no-cache" } else { "no-store" }.into(),
+            ),
+        ],
+        body,
+    };
+    if is_html(&mime) {
+        let csp = config.app.security.csp.as_deref().unwrap_or(DEFAULT_CSP);
+        response
+            .headers
+            .push(("Content-Security-Policy".into(), csp.into()));
+    }
+    response
+}
+
+fn host_is_local(host: &str) -> bool {
+    // Tolerate an optional port: "localhost:1234" is still localhost.
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    if cfg!(windows) {
+        host.eq_ignore_ascii_case("rattler.localhost")
+    } else {
+        host.eq_ignore_ascii_case("localhost")
+    }
+}
+
+/// Decode once and reject anything that could escape the asset root.
+/// Returns the path relative to the root, without a leading slash.
+fn sanitize_path(path: &str) -> Option<String> {
+    let decoded = percent_decode_str(path).decode_utf8().ok()?;
+    let decoded = decoded.into_owned();
+    if decoded.contains('\0') || decoded.contains('\\') {
+        return None;
+    }
+    if decoded.is_empty() {
+        return Some("index.html".to_string());
+    }
+    let rel = decoded.strip_prefix('/')?;
+    if rel.is_empty() || rel.ends_with('/') {
+        return Some("index.html".to_string());
+    }
+    if rel
+        .split('/')
+        .any(|segment| segment.contains(':') || segment == "..")
+    {
+        return None;
+    }
+    Some(rel.to_string())
+}
+
+fn lookup(rel: &str, resolver: &AssetResolver) -> Option<(String, Vec<u8>)> {
+    match resolver {
+        AssetResolver::Embedded(entries) => {
+            let key = format!("/{rel}");
+            entries
+                .iter()
+                .find(|(path, _)| *path == key)
+                .map(|(path, data)| (path.to_string(), data.to_vec()))
+        }
+        AssetResolver::DevDir(root) => {
+            let canonical_root = root.canonicalize().ok()?;
+            let file = root.join(rel).canonicalize().ok()?;
+            if !file.starts_with(&canonical_root) || !file.is_file() {
+                return None;
+            }
+            let body = std::fs::read(&file).ok()?;
+            Some((file.to_string_lossy().into_owned(), body))
+        }
+    }
+}
+
+fn mime_for(path: &str) -> String {
+    // One explicit map for the asset types an app ships, mime_guess for the
+    // rest (media, archives, other fonts...).
+    let ext = path
+        .rsplit_once('.')
+        .map_or("", |(_, ext)| ext)
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        "woff2" => "font/woff2",
+        _ => "",
+    };
+    if mime.is_empty() {
+        mime_guess::from_ext(&ext)
+            .first_or_octet_stream()
+            .to_string()
+    } else {
+        mime.to_string()
+    }
+}
+
+fn is_html(mime: &str) -> bool {
+    mime.starts_with("text/html")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static EMBEDDED: &[(&str, &[u8])] = &[
+        ("/index.html", b"<html>index</html>"),
+        ("/app.js", b"console.log(1)"),
+        ("/style.css", b"body{}"),
+    ];
+
+    fn config(csp: Option<&str>) -> rattler_config::config::Config {
+        serde_json::from_str(&format!(
+            r#"{{"productName":"app","version":"0.0.1","identifier":"com.example.app","app":{{"security":{{"csp":{}}}}}}}"#,
+            serde_json::json!(csp)
+        ))
+        .unwrap()
+    }
+
+    fn get(path: &str) -> AssetResponse {
+        handle(
+            &AssetRequest::new("GET", "localhost", path),
+            &AssetResolver::Embedded(EMBEDDED),
+            &config(None),
+        )
+    }
+
+    fn header<'a>(response: &'a AssetResponse, name: &str) -> Option<&'a str> {
+        response
+            .headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn rejects_traversal() {
+        for path in [
+            "/../etc/passwd",
+            "/%2e%2e/%2e%2e/etc/passwd",
+            "/C:/x",
+            "/a\\b",
+            "/a%00b",
+            "/a%5Cb",
+        ] {
+            assert_eq!(get(path).status, 404, "{path}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_get() {
+        let response = handle(
+            &AssetRequest::new("POST", "localhost", "/index.html"),
+            &AssetResolver::Embedded(EMBEDDED),
+            &config(None),
+        );
+        assert_eq!(response.status, 405);
+    }
+
+    #[test]
+    fn rejects_foreign_host() {
+        let response = handle(
+            &AssetRequest::new("GET", "evil.example", "/index.html"),
+            &AssetResolver::Embedded(EMBEDDED),
+            &config(None),
+        );
+        assert_eq!(response.status, 404);
+    }
+
+    #[test]
+    fn embedded_exact_lookup() {
+        let response = get("/app.js");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.text(), "console.log(1)");
+        assert_eq!(
+            header(&response, "Content-Type"),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert_eq!(header(&response, "Cache-Control"), Some("no-cache"));
+        assert_eq!(header(&response, "X-Content-Type-Options"), Some("nosniff"));
+        assert_eq!(header(&response, "Content-Security-Policy"), None);
+    }
+
+    #[test]
+    fn empty_path_is_index() {
+        assert_eq!(get("").text(), "<html>index</html>");
+        assert_eq!(get("/").text(), "<html>index</html>");
+        assert_eq!(get("/index.html").text(), "<html>index</html>");
+    }
+
+    #[test]
+    fn spa_fallback() {
+        let response = get("/dashboard/settings");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.text(), "<html>index</html>");
+        assert_eq!(get("/missing.js").status, 404);
+    }
+
+    #[test]
+    fn csp_on_html_only() {
+        let index = get("/index.html");
+        assert_eq!(header(&index, "Content-Security-Policy"), Some(DEFAULT_CSP));
+        assert_eq!(header(&get("/style.css"), "Content-Security-Policy"), None);
+        let custom = handle(
+            &AssetRequest::new("GET", "localhost", "/index.html"),
+            &AssetResolver::Embedded(EMBEDDED),
+            &config(Some("default-src 'none'")),
+        );
+        assert_eq!(
+            header(&custom, "Content-Security-Policy"),
+            Some("default-src 'none'")
+        );
+    }
+
+    #[test]
+    fn mime_map() {
+        assert_eq!(mime_for("/x.html"), "text/html; charset=utf-8");
+        assert_eq!(mime_for("/x.HTM"), "text/html; charset=utf-8");
+        assert_eq!(mime_for("/x.mjs"), "text/javascript; charset=utf-8");
+        assert_eq!(mime_for("/x.css"), "text/css; charset=utf-8");
+        assert_eq!(mime_for("/x.json"), "application/json");
+        assert_eq!(mime_for("/x.png"), "image/png");
+        assert_eq!(mime_for("/x.jpeg"), "image/jpeg");
+        assert_eq!(mime_for("/x.svg"), "image/svg+xml");
+        assert_eq!(mime_for("/x.ico"), "image/x-icon");
+        assert_eq!(mime_for("/x.wasm"), "application/wasm");
+        assert_eq!(mime_for("/x.txt"), "text/plain; charset=utf-8");
+        assert_eq!(mime_for("/x.woff2"), "font/woff2");
+        assert_eq!(mime_for("/x.bin"), "application/octet-stream");
+    }
+
+    #[test]
+    fn head_has_no_body() {
+        let response = handle(
+            &AssetRequest::new("HEAD", "localhost", "/app.js"),
+            &AssetResolver::Embedded(EMBEDDED),
+            &config(None),
+        );
+        assert_eq!(response.status, 200);
+        assert!(response.body.is_empty());
+    }
+
+    #[test]
+    fn dev_dir_serves_inside_root_only() {
+        let root = std::env::temp_dir().join(format!("rattler-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("index.html"), "<html>dev</html>").unwrap();
+        std::fs::write(root.join("nested/app.css"), "a{}").unwrap();
+        std::fs::write(root.join("secret.txt"), "secret").unwrap();
+        let resolver = AssetResolver::DevDir(root.clone());
+        let request = |path: &str| {
+            handle(
+                &AssetRequest::new("GET", "localhost", path),
+                &resolver,
+                &config(None),
+            )
+        };
+
+        let css = request("/nested/app.css");
+        assert_eq!(css.status, 200);
+        assert_eq!(header(&css, "Cache-Control"), Some("no-store"));
+        assert_eq!(
+            header(&css, "Content-Type"),
+            Some("text/css; charset=utf-8")
+        );
+        assert_eq!(request("/nope/deep").text(), "<html>dev</html>");
+        assert_eq!(request("/../secret.txt").status, 404);
+
+        // A symlink inside the root that points outside it escapes the join,
+        // so canonicalize + starts_with must reject it.
+        let outside =
+            std::env::temp_dir().join(format!("rattler-assets-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("leak.txt"), "leak").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("leak.txt"), root.join("link.txt")).unwrap();
+            assert_eq!(request("/link.txt").status, 404);
+        }
+
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+}

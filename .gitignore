@@ -1,0 +1,6 @@
+/target
+node_modules/
+bazel-*
+.DS_Store
+*.dylib
+*.so

@@ -1,0 +1,92 @@
+# C ABI
+
+The host (Rust) calls the app backend (Rattle) through the C contract in [`abi/rattler.h`](../abi/rattler.h). The Rust declarations live in `crates/rattler/src/abi.rs`, behind the `backend` feature (default off). When no backend is linked, `rattler_dispatch` returns the JSON error `{"error":"no backend linked"}`. The real symbols are declared only on `target_os = "linux"`; other platforms compile a stub.
+
+## Version
+
+`#define RATTLER_ABI_VERSION 1`
+
+The host passes its own version in `rattler_host.abi_version`. The backend must refuse to initialize if the host's version does not match the one it was built against.
+
+## Return codes
+
+| Code | Value | Meaning |
+|------|-------|---------|
+| `RATTLER_OK` | 0 | success |
+| `RATTLER_ERR` | 1 | failure |
+| `RATTLER_BUFFER_TOO_SMALL` | 2 | output buffer smaller than the result |
+
+## Host struct
+
+Filled in by the host and valid for the lifetime of the app:
+
+```c
+typedef struct rattler_host {
+  void *user;
+  int (*emit)(void *user, const char *event, size_t event_len,
+              const uint8_t *payload, size_t payload_len);
+  uint32_t (*abi_version)(void *user);
+} rattler_host;
+```
+
+- `user`: opaque pointer given back to each callback.
+- `emit`: queues an event for the webview. Thread-safe. Returns 0 on success.
+- `abi_version`: the ABI version the host was built against.
+
+## Backend functions
+
+```c
+int  rattler_app_init(const rattler_host *host);
+void rattler_app_shutdown(void);
+int  rattler_dispatch(const char *command, size_t command_len,
+                      const uint8_t *payload, size_t payload_len,
+                      uint8_t *out, size_t out_cap, size_t *out_len);
+```
+
+The host calls `rattler_app_init` once, `rattler_dispatch` for every command, and `rattler_app_shutdown` at exit.
+
+## Two-phase buffer protocol
+
+`rattler_dispatch` writes its JSON result through a caller-provided buffer:
+
+1. **Size.** Call with `out == NULL`. The backend sets `*out_len` to the result size in bytes and returns `RATTLER_OK`.
+2. **Fill.** Allocate `out_cap >= *out_len` and call again with the same input. The backend writes the result, sets `*out_len`, and returns `RATTLER_OK`.
+
+If `out_cap` is smaller than the result, the backend returns `RATTLER_BUFFER_TOO_SMALL` and `*out_len` holds the required size. Any other failure returns `RATTLER_ERR`.
+
+`command` and `payload` are byte slices with explicit lengths; neither is NUL-terminated.
+
+## Threading
+
+- `rattler_app_init` is called once and `rattler_app_shutdown` at exit; the header fixes no other ordering.
+- `emit` is documented as thread-safe: the backend may call it from any thread it runs work on.
+- The header does not specify dispatch concurrency, so the backend must tolerate the calls the host makes; the host is the only caller.
+
+## Memory ownership
+
+- **Input buffers are host-owned.** `command` and `payload` are valid only for the duration of the call. The backend must copy anything it needs to keep.
+- **Output is backend-owned until the call returns.** The backend writes into `out`; the host owns `out`. The host must copy the result out before returning from its own handling of the call.
+- **No allocation crosses the boundary.** Neither side frees memory allocated by the other. `rattler_host` stays valid for the app's lifetime, and `user` is owned by the host.
+
+## Example
+
+```c
+static int host_emit(void *user, const char *event, size_t event_len,
+                     const uint8_t *payload, size_t payload_len) { /* queue */ return 0; }
+static uint32_t host_abi_version(void *user) { return RATTLER_ABI_VERSION; }
+
+int main(void) {
+  rattler_host host = { .user = NULL, .emit = host_emit, .abi_version = host_abi_version };
+  if (rattler_app_init(&host) != RATTLER_OK) return 1;
+
+  size_t len = 0;
+  rattler_dispatch("greet", 5, (const uint8_t *)"{}", 2, NULL, 0, &len);
+  uint8_t *out = malloc(len);
+  rattler_dispatch("greet", 5, (const uint8_t *)"{}", 2, out, len, &len);
+
+  fprintf(stdout, "%.*s\n", (int)len, out);
+  free(out);
+  rattler_app_shutdown();
+  return 0;
+}
+```

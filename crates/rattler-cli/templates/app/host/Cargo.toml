@@ -1,0 +1,19 @@
+[package]
+name = "{{name}}-host"
+version = "0.0.1"
+edition = "2021"
+
+[features]
+# Set by `rattler build`: serve embedded assets instead of the dev source.
+custom-protocol = []
+
+[dependencies]
+# The generated app lives outside the Rattler repo, so the host pulls the
+# framework from git. Working inside the repo? Swap these for path deps:
+# rattler = { path = "../../../../crates/rattler" }
+rattler = { git = "https://github.com/RONNCC/rattler" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+rattler-build = { git = "https://github.com/RONNCC/rattler" }

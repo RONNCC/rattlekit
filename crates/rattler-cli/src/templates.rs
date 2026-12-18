@@ -1,0 +1,35 @@
+//! Embedded project templates.
+
+/// Files written by `rattler init`, as (relative path, contents).
+pub const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "rattler.json",
+        include_str!("../templates/app/rattler.json"),
+    ),
+    (
+        "capabilities/default.json",
+        include_str!("../templates/app/capabilities/default.json"),
+    ),
+    (
+        "ui/index.html",
+        include_str!("../templates/app/ui/index.html"),
+    ),
+    ("ui/main.js", include_str!("../templates/app/ui/main.js")),
+    (
+        "backend/src/main.rt",
+        include_str!("../templates/app/backend/src/main.rt"),
+    ),
+    (
+        "host/Cargo.toml",
+        include_str!("../templates/app/host/Cargo.toml"),
+    ),
+    (
+        "host/build.rs",
+        include_str!("../templates/app/host/build.rs"),
+    ),
+    (
+        "host/src/main.rs",
+        include_str!("../templates/app/host/src/main.rs"),
+    ),
+    ("README.md", include_str!("../templates/app/README.md")),
+];

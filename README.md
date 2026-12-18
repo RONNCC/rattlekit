@@ -1,4 +1,4 @@
-# Rattler
+# RattleKit
 
 A framework for building desktop apps with [Rattle](https://github.com/anthropics/rattle), in the spirit of Tauri: a Rust host runtime draws the window and webview, and your app backend is written in Rattle and linked over a C ABI.
 
@@ -22,6 +22,8 @@ your app
 
 Frontend code calls backend commands with `invoke("greet", {...})`. The backend replies with JSON, and may push events back to the webview.
 
+Product name: **RattleKit**. Crates and the CLI binary keep the `rattler` prefix for now.
+
 ## Quick start
 
 ```sh
@@ -41,7 +43,7 @@ rattler dev
 | Linux | WebKitGTK 4.1 | build-supported, GUI untested |
 | Windows | WebView2 | untested |
 
-The webview engine comes from the OS; Rattler never bundles a browser.
+The webview engine comes from the OS; RattleKit never bundles a browser.
 
 ## Repository layout
 

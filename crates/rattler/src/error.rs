@@ -1,0 +1,27 @@
+//! Framework error types.
+
+use rattler_config::error::ConfigError;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("configuration error: {0}")]
+    Config(#[from] ConfigError),
+    #[error("runtime error: {0}")]
+    Runtime(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("ipc error: {0}")]
+    Ipc(String),
+    #[error("asset error: {0}")]
+    Asset(String),
+    #[error("no runtime available: build with the `wry` feature")]
+    NoRuntime,
+}
+
+impl Error {
+    /// Wrap an error from the platform runtime.
+    pub fn from_runtime(error: impl std::fmt::Display) -> Self {
+        Error::Runtime(error.to_string())
+    }
+}

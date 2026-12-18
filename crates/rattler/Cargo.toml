@@ -1,0 +1,24 @@
+[package]
+name = "rattler"
+description = "Tauri-like desktop app framework for Rattle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["wry"]
+wry = ["dep:rattler-runtime-wry"]
+custom-protocol = []
+
+[dependencies]
+rattler-config = { path = "../rattler-config" }
+rattler-runtime = { path = "../rattler-runtime" }
+rattler-macros = { path = "../rattler-macros" }
+rattler-runtime-wry = { path = "../rattler-runtime-wry", optional = true }
+mime_guess = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+glob = "0.3"
+percent-encoding = "2"

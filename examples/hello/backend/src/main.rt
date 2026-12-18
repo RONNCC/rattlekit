@@ -1,0 +1,219 @@
+//! hello backend.
+//!
+//! Written in Rattle. This file builds only with the Rattle toolchain
+//! (`rattle build`): cargo cannot compile .rt sources. The toolchain emits a
+//! static library that the Rust host links over the C ABI in `abi/rattler.h`.
+//!
+//! The host provides `rattler_host`; this module exports
+//! `rattler_app_init`, `rattler_app_shutdown` and `rattler_dispatch`.
+
+// ---- ABI types, mirrored from abi/rattler.h ----
+
+// `void *` in the header.
+type RawPtr = *mut u8;
+
+type EmitFn = extern "C" fn(
+    user: RawPtr,
+    event: *const u8,
+    event_len: usize,
+    payload: *const u8,
+    payload_len: usize,
+) -> i32;
+
+type AbiVersionFn = extern "C" fn(user: RawPtr) -> u32;
+
+#[repr(C)]
+pub struct RattlerHost {
+    pub user: RawPtr,
+    pub emit: Option<EmitFn>,
+    pub abi_version: Option<AbiVersionFn>,
+}
+
+const OK: i32 = 0;
+const ERR: i32 = 1;
+const BUFFER_TOO_SMALL: i32 = 2;
+
+const ABI_VERSION: u32 = 1;
+
+// Reply buffer size. A command reply larger than this is truncated.
+const MAX_REPLY: usize = 512;
+
+static mut HOST: *const RattlerHost = core::ptr::null();
+
+// ---- Exported ABI ----
+
+/// Contract: `host` is non-null and valid for the lifetime of the app.
+/// Returns RATTLER_OK only when the host ABI version is one we speak.
+#[no_mangle]
+pub extern "C" fn rattler_app_init(host: *const RattlerHost) -> i32 {
+    if host.is_null() {
+        return ERR;
+    }
+    unsafe {
+        let version = match (*host).abi_version {
+            Some(abi_version) => abi_version((*host).user),
+            None => 0,
+        };
+        if version != ABI_VERSION {
+            return ERR;
+        }
+        HOST = host;
+    }
+    OK
+}
+
+#[no_mangle]
+pub extern "C" fn rattler_app_shutdown() {
+    unsafe {
+        HOST = core::ptr::null();
+    }
+}
+
+/// Contract: `out_len` is non-null; `command` and `payload` are valid for
+/// their lengths (or null when the length is 0); `out` is null or valid for
+/// `out_cap` bytes.
+///
+/// Two-phase buffer: with `out == null` only sizes the reply in `*out_len`
+/// and returns RATTLER_OK; otherwise copies the reply when it fits, else
+/// returns RATTLER_BUFFER_TOO_SMALL with the required size in `*out_len`.
+#[no_mangle]
+pub extern "C" fn rattler_dispatch(
+    command: *const u8,
+    command_len: usize,
+    payload: *const u8,
+    payload_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out_len.is_null() {
+        return ERR;
+    }
+
+    let payload = bytes(payload, payload_len);
+    let mut reply = Reply::new();
+
+    if command_is(command, command_len, b"greet") {
+        greet(payload, &mut reply);
+    } else {
+        reply.push_str(b"{\"error\":\"unknown command\"}");
+    }
+
+    write_reply(&reply, out, out_cap, out_len)
+}
+
+// ---- Commands ----
+
+/// greet: replies `{"message":"Hello, <name>!"}` and emits a `tick` event.
+fn greet(payload: &[u8], reply: &mut Reply) {
+    let name = json_string_field(payload, b"name").unwrap_or(b"world");
+    reply.push_str(b"{\"message\":\"Hello, ");
+    reply.push_str(name);
+    reply.push_str(b"!\"}");
+    emit(b"tick", b"{\"greeted\":true}");
+}
+
+// ---- Helpers ----
+
+fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    // Contract: ptr is valid for len bytes, or ptr is null with len == 0.
+    if ptr.is_null() || len == 0 {
+        return &[];
+    }
+    unsafe { core::slice::from_raw_parts(ptr, len) }
+}
+
+fn command_is(command: *const u8, len: usize, expected: &[u8]) -> bool {
+    bytes(command, len) == expected
+}
+
+fn emit(event: &[u8], payload: &[u8]) {
+    unsafe {
+        if HOST.is_null() {
+            return;
+        }
+        let host = &*HOST;
+        if let Some(emit) = host.emit {
+            emit(host.user, event.as_ptr(), event.len(), payload.as_ptr(), payload.len());
+        }
+    }
+}
+
+fn write_reply(reply: &Reply, out: *mut u8, out_cap: usize, out_len: *mut usize) -> i32 {
+    unsafe {
+        *out_len = reply.len;
+    }
+    if out.is_null() {
+        return OK;
+    }
+    if out_cap < reply.len {
+        return BUFFER_TOO_SMALL;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(reply.buf.as_ptr(), out, reply.len);
+    }
+    OK
+}
+
+/// Minimal JSON scan for a top-level string field.
+/// shortcut: does not parse nested objects or escapes in the value, enough
+/// for flat command payloads; upgrade to a real parser when payloads nest.
+fn json_string_field<'a>(payload: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let mut i = 0;
+    while i < payload.len() {
+        if payload[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while end < payload.len() && payload[end] != b'"' {
+            end += if payload[end] == b'\\' { 2 } else { 1 };
+        }
+        if end >= payload.len() {
+            return None;
+        }
+        if &payload[start..end] == key {
+            let mut j = end + 1;
+            while j < payload.len() && payload[j] != b':' {
+                j += 1;
+            }
+            j += 1;
+            while j < payload.len() && (payload[j] == b' ' || payload[j] == b'\t') {
+                j += 1;
+            }
+            if j >= payload.len() || payload[j] != b'"' {
+                return None;
+            }
+            let value_start = j + 1;
+            let mut value_end = value_start;
+            while value_end < payload.len() && payload[value_end] != b'"' {
+                value_end += if payload[value_end] == b'\\' { 2 } else { 1 };
+            }
+            if value_end >= payload.len() {
+                return None;
+            }
+            return Some(&payload[value_start..value_end]);
+        }
+        i = end + 1;
+    }
+    None
+}
+
+struct Reply {
+    buf: [u8; MAX_REPLY],
+    len: usize,
+}
+
+impl Reply {
+    fn new() -> Reply {
+        Reply { buf: [0; MAX_REPLY], len: 0 }
+    }
+
+    // Contract: appends up to the buffer's free space; excess is dropped.
+    fn push_str(&mut self, s: &[u8]) {
+        let n = s.len().min(MAX_REPLY - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&s[..n]);
+        self.len += n;
+    }
+}

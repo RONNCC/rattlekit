@@ -1,4 +1,4 @@
-# Rattler 0.0.1 design
+# RattleKit 0.0.1 design
 
 Tauri-like desktop framework for Rattle. Rust host (tao/wry) owns the window and webview; the app backend is a Rattle static library linked over a C ABI (`abi/rattler.h`). Version 0.0.1 until the first working build, 0.1 after.
 
