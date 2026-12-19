@@ -13,7 +13,7 @@
     "windows": [
       { "label": "main", "title": "hello", "width": 800, "height": 600, "resizable": true }
     ],
-    "security": { "csp": null, "capabilities": [] }
+    "security": { "csp": null, "capabilities": ["default"] }
   },
   "bundle": { "active": true, "targets": "all", "icon": [] }
 }

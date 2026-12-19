@@ -35,7 +35,7 @@ Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattler.jso
 rattler build
 ```
 
-Produces a release build of the host binary (`cargo build --release --features custom-protocol`) with the backend linked in where supported (Linux). 0.0.1 has no bundling or installers.
+Produces a release build of the host binary (`cargo build --release`) with the backend linked in where supported (Linux). 0.0.1 has no bundling or installers.
 
 ## Check your machine
 

@@ -31,5 +31,4 @@ directory, so point it at the app root config as above.
 
 ## Permissions
 
-`capabilities/default.json` allows `allow-greet` and `core:default`
-(listen/emit) for the `main` window. Anything else is denied.
+`rattler.json` references `capabilities/default.json` (`"capabilities": ["default"]`), which allows `allow-greet` and `core:default` (listen/emit) for the `main` window. Anything else is denied.

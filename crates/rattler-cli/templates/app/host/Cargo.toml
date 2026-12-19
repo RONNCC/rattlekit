@@ -3,10 +3,6 @@ name = "{{name}}-host"
 version = "0.0.1"
 edition = "2021"
 
-[features]
-# Set by `rattler build`: serve embedded assets instead of the dev source.
-custom-protocol = []
-
 [dependencies]
 # The generated app lives outside the Rattler repo, so the host pulls the
 # framework from git. Working inside the repo? Swap these for path deps:

@@ -22,6 +22,37 @@ pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 
 /// root would be wrong as soon as a second resolver points elsewhere.
 static DEV_ROOTS: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
 
+/// Embedded tables indexed by relative path, one map per distinct table.
+/// Keyed by the table's (address, length) so several tables in one process
+/// (tests) stay independent.
+type EmbeddedIndex = HashMap<&'static str, (&'static str, &'static [u8])>;
+
+static EMBEDDED_INDEX: OnceLock<Mutex<HashMap<(usize, usize), EmbeddedIndex>>> = OnceLock::new();
+
+/// Look up `rel` in an embedded table, building its index map once.
+/// `rel` maps to the table's original `(path, data)` pair.
+fn embedded_lookup(
+    entries: &'static [(&'static str, &'static [u8])],
+    rel: &str,
+) -> Option<(&'static str, &'static [u8])> {
+    let key = (entries.as_ptr() as usize, entries.len());
+    let cache = EMBEDDED_INDEX.get_or_init(Default::default);
+    let Ok(mut cache) = cache.lock() else {
+        // Poisoned: fall back to the linear scan rather than serving nothing.
+        return entries
+            .iter()
+            .find(|(path, _)| path.strip_prefix('/') == Some(rel))
+            .map(|(path, data)| (*path, *data));
+    };
+    let index = cache.entry(key).or_insert_with(|| {
+        entries
+            .iter()
+            .filter_map(|(path, data)| Some((path.strip_prefix('/')?, (*path, *data))))
+            .collect()
+    });
+    index.get(rel).copied()
+}
+
 /// Canonicalize a `DevDir` root at most once per distinct root path.
 fn dev_root(root: &Path) -> Option<PathBuf> {
     let cache = DEV_ROOTS.get_or_init(Default::default);
@@ -70,7 +101,7 @@ impl AssetRequest {
 pub struct AssetResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Cow<'static, [u8]>,
 }
 
 impl AssetResponse {
@@ -81,13 +112,13 @@ impl AssetResponse {
                 ("Content-Type".into(), "text/plain; charset=utf-8".into()),
                 ("X-Content-Type-Options".into(), "nosniff".into()),
             ],
-            body: message.as_bytes().to_vec(),
+            body: Cow::Owned(message.as_bytes().to_vec()),
         }
     }
 
     /// Body text, for tests and simple HTML responses.
     pub fn text(&self) -> &str {
-        std::str::from_utf8(&self.body).unwrap_or("")
+        std::str::from_utf8(self.body.as_ref()).unwrap_or("")
     }
 }
 
@@ -100,7 +131,7 @@ pub fn handle(
     let head = request.method.eq_ignore_ascii_case("HEAD");
     let mut response = serve(request, resolver, config, !head);
     if head {
-        response.body.clear();
+        response.body = Cow::Borrowed(&[][..]);
     }
     response
 }
@@ -124,10 +155,14 @@ fn serve(
     };
 
     let embedded = matches!(resolver, AssetResolver::Embedded(_));
-    // SPA fallback: an extensionless miss (a route, not a file) serves index.html.
+    // SPA fallback: an extensionless miss is a client route, so serve
+    // index.html. `/api/...` is reserved for backend calls: a miss there is a
+    // real 404, and answering with HTML would mask the error. Request headers
+    // are not visible here, so the path is the only signal.
     let found = lookup(&rel, resolver, include_body).or_else(|| {
         let last = rel.rsplit('/').next().unwrap_or("");
-        (!last.contains('.'))
+        let api = rel == "api" || rel.starts_with("api/");
+        (!last.contains('.') && !api)
             .then(|| lookup("index.html", resolver, include_body))
             .flatten()
     });
@@ -144,9 +179,16 @@ fn serve(
             ("X-Content-Type-Options".into(), "nosniff".into()),
             (
                 "Cache-Control".into(),
-                if embedded {
-                    // Embedded assets ship with the binary: they only change
-                    // when the app is rebuilt, so they can be cached forever.
+                if embedded && html {
+                    // The entry HTML must revalidate: otherwise an upgraded
+                    // binary keeps serving the old index.html from the
+                    // webview cache forever.
+                    "no-cache"
+                } else if embedded {
+                    // Other embedded assets ship with the binary. They are
+                    // cached forever because a bundled asset whose content
+                    // changes also changes its name, and that name change is
+                    // what busts the cache.
                     "public, max-age=31536000, immutable"
                 } else {
                     // DevDir files change on disk: never cache them.
@@ -212,18 +254,18 @@ fn sanitize_path(path: &str) -> Option<String> {
     Some(rel.to_string())
 }
 
-fn lookup(rel: &str, resolver: &AssetResolver, include_body: bool) -> Option<(String, Vec<u8>)> {
+fn lookup(
+    rel: &str,
+    resolver: &AssetResolver,
+    include_body: bool,
+) -> Option<(String, Cow<'static, [u8]>)> {
     match resolver {
-        AssetResolver::Embedded(entries) => entries
-            .iter()
-            .find(|(path, _)| path.strip_prefix('/') == Some(rel))
-            .map(|(path, data)| {
-                // shortcut: copies the whole asset per request; serve borrowed
-                // bytes (Cow/&'static [u8] body) once AssetResponse.body stops
-                // being Vec<u8>.
-                let body = if include_body { data.to_vec() } else { Vec::new() };
-                ((*path).to_string(), body)
-            }),
+        AssetResolver::Embedded(entries) => {
+            let (path, data) = embedded_lookup(entries, rel)?;
+            // Borrowed: the bytes live in the binary, so no copy per request.
+            let body = if include_body { Cow::Borrowed(data) } else { Cow::Borrowed(&[][..]) };
+            Some((path.to_string(), body))
+        }
         AssetResolver::DevDir(root) => {
             let canonical_root = dev_root(root)?;
             let file = root.join(rel).canonicalize().ok()?;
@@ -231,9 +273,9 @@ fn lookup(rel: &str, resolver: &AssetResolver, include_body: bool) -> Option<(St
                 return None;
             }
             let body = if include_body {
-                std::fs::read(&file).ok()?
+                Cow::Owned(std::fs::read(&file).ok()?)
             } else {
-                Vec::new()
+                Cow::Borrowed(&[][..])
             };
             Some((file.to_string_lossy().into_owned(), body))
         }
@@ -285,6 +327,7 @@ mod tests {
     static EMBEDDED: &[(&str, &[u8])] = &[
         ("/index.html", b"<html>index</html>"),
         ("/app.js", b"console.log(1)"),
+        ("/main.js", b"console.log(2)"),
         ("/style.css", b"body{}"),
     ];
 
@@ -385,6 +428,20 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(response.text(), "<html>index</html>");
         assert_eq!(get("/missing.js").status, 404);
+        // `/api/...` is reserved for backend calls: a miss is a real 404.
+        assert_eq!(get("/api/notes").status, 404);
+        assert_eq!(get("/api").status, 404);
+        assert_eq!(get("/settings").text(), "<html>index</html>");
+    }
+
+    #[test]
+    fn cache_policy_revalidates_html() {
+        // index.html must never be pinned: an upgraded binary revalidates it.
+        assert_eq!(header(&get("/index.html"), "Cache-Control"), Some("no-cache"));
+        assert_eq!(
+            header(&get("/main.js"), "Cache-Control"),
+            Some("public, max-age=31536000, immutable")
+        );
     }
 
     #[test]
@@ -418,6 +475,45 @@ mod tests {
         assert_eq!(mime_for("/x.txt"), "text/plain; charset=utf-8");
         assert_eq!(mime_for("/x.woff2"), "font/woff2");
         assert_eq!(mime_for("/x.bin"), "application/octet-stream");
+    }
+
+    #[test]
+    fn embedded_body_is_borrowed() {
+        let response = get("/app.js");
+        assert!(matches!(response.body, Cow::Borrowed(_)));
+        let dev = std::env::temp_dir().join(format!("rattler-assets-cow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dev);
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("index.html"), "<html>dev</html>").unwrap();
+        let response = handle(
+            &AssetRequest::new("GET", "localhost", "/index.html"),
+            &AssetResolver::DevDir(dev.clone()),
+            &config(None),
+        );
+        assert!(matches!(response.body, Cow::Owned(_)));
+        std::fs::remove_dir_all(&dev).unwrap();
+    }
+
+    #[test]
+    fn embedded_tables_resolve_independently() {
+        static OTHER: &[(&str, &[u8])] = &[
+            ("/index.html", b"<html>other</html>"),
+            ("/app.js", b"other.js"),
+        ];
+        let request = |table: &'static [(&'static str, &'static [u8])], path: &str| {
+            handle(
+                &AssetRequest::new("GET", "localhost", path),
+                &AssetResolver::Embedded(table),
+                &config(None),
+            )
+            .text()
+            .to_string()
+        };
+        assert_eq!(request(EMBEDDED, "/app.js"), "console.log(1)");
+        assert_eq!(request(OTHER, "/app.js"), "other.js");
+        assert_eq!(request(EMBEDDED, "/app.js"), "console.log(1)");
+        assert_eq!(request(OTHER, "/index.html"), "<html>other</html>");
+        assert_eq!(request(EMBEDDED, "/index.html"), "<html>index</html>");
     }
 
     #[test]

@@ -4,13 +4,15 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+type StateMap = HashMap<TypeId, Arc<dyn Any + Send + Sync>>;
+
 /// Type-keyed state store shared by the app and its commands.
 ///
 /// Cloning is cheap (a shared handle), so a handler closure can hold the same
 /// store the app does and read it with [`Manager::state`] from any thread.
 #[derive(Clone, Default)]
 pub struct Manager {
-    state: Arc<Mutex<HashMap<TypeId, Box<dyn Any + Send + Sync>>>>,
+    state: Arc<Mutex<StateMap>>,
 }
 
 impl Manager {
@@ -20,50 +22,34 @@ impl Manager {
 
     /// Store a value, replacing any previous value of the same type.
     pub fn add_state<T: Send + Sync + 'static>(&self, value: T) {
-        self.state
-            .lock()
-            .expect("state store lock")
-            .insert(TypeId::of::<T>(), Box::new(value));
+        self.lock().insert(TypeId::of::<T>(), Arc::new(value));
+    }
+
+    /// The state of type `T`, or `None` when nothing of that type was added.
+    ///
+    /// The map lock is released before this returns, so holding the result
+    /// while calling back into the manager cannot deadlock.
+    pub fn try_state<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.lock().get(&TypeId::of::<T>())?.clone().downcast::<T>().ok()
+    }
+
+    /// State by type. Panics when nothing of that type was added.
+    pub fn state<T: Send + Sync + 'static>(&self) -> Arc<T> {
+        self.try_state().unwrap_or_else(|| {
+            panic!("state of type `{}` not managed", std::any::type_name::<T>())
+        })
     }
 
     /// Run `f` with the state of type `T`. `None` when nothing of that type
-    /// was added.
-    pub fn try_state<T: Send + Sync + 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
-        let state = self.state.lock().ok()?;
-        let value = state.get(&TypeId::of::<T>())?.downcast_ref::<T>()?;
-        Some(f(value))
+    /// was added. No lock is held while `f` runs.
+    pub fn try_state_with<T: Send + Sync + 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        self.try_state::<T>().map(|value| f(&value))
     }
 
-    /// Borrow state by type. Panics when nothing of that type was added.
-    pub fn state<T: Send + Sync + 'static>(&self) -> StateRef<'_, T> {
-        let guard = self.state.lock().expect("state store lock");
-        assert!(
-            guard.contains_key(&TypeId::of::<T>()),
-            "state of type `{}` not managed",
-            std::any::type_name::<T>()
-        );
-        StateRef {
-            guard,
-            marker: std::marker::PhantomData,
-        }
-    }
-}
-
-/// A borrow of the state store holding one value of type `T`.
-pub struct StateRef<'a, T> {
-    guard: std::sync::MutexGuard<'a, HashMap<TypeId, Box<dyn Any + Send + Sync>>>,
-    // Invariant so `T` is only reached through a shared reference.
-    marker: std::marker::PhantomData<&'a T>,
-}
-
-impl<T: Send + Sync + 'static> std::ops::Deref for StateRef<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        self.guard
-            .get(&TypeId::of::<T>())
-            .and_then(|value| value.downcast_ref::<T>())
-            .expect("state was checked when the borrow was created")
+    // A poisoned lock only means some other thread panicked mid-insert; the
+    // map itself is still consistent, so recover instead of failing the worker.
+    fn lock(&self) -> std::sync::MutexGuard<'_, StateMap> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -83,8 +69,8 @@ mod tests {
         // Re-inserting replaces the previous value of the same type.
         m.add_state(Counter(9));
         assert_eq!(m.state::<Counter>().0, 9);
-        assert_eq!(m.try_state::<Counter, _>(|c| c.0), Some(9));
-        assert_eq!(m.try_state::<u64, _>(|v| *v), None);
+        assert_eq!(m.try_state_with::<Counter, _>(|c| c.0), Some(9));
+        assert_eq!(m.try_state_with::<u64, _>(|v| *v), None);
 
         let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = m.state::<u64>();
@@ -94,11 +80,23 @@ mod tests {
     }
 
     #[test]
+    fn nested_state_reads_do_not_deadlock() {
+        let m = Manager::new();
+        m.add_state(Counter(3));
+        let first = m.state::<Counter>();
+        let second = m.state::<Counter>();
+        assert_eq!(first.0 + second.0, 6);
+        drop((first, second));
+        let nested = m.try_state_with::<Counter, _>(|c| m.try_state::<Counter>().map(|o| c.0 + o.0));
+        assert_eq!(nested, Some(Some(6)));
+    }
+
+    #[test]
     fn state_is_shared_across_threads() {
         let m = std::sync::Arc::new(Manager::new());
         m.add_state(Counter(1));
         let other = std::sync::Arc::clone(&m);
-        let seen = std::thread::spawn(move || other.try_state::<Counter, _>(|c| c.0)).join();
+        let seen = std::thread::spawn(move || other.try_state_with::<Counter, _>(|c| c.0)).join();
         assert_eq!(seen.unwrap(), Some(1));
     }
 }

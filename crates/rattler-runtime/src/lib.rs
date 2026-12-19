@@ -5,6 +5,7 @@
 //! platform code: a runtime crate such as `rattler-runtime-wry` implements
 //! [`Runtime`] and supplies a [`RuntimeHandle`] backed by its own event loop.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -119,13 +120,13 @@ pub struct AssetResponse {
     pub status: u16,
     /// Response headers as `(name, value)` pairs.
     pub headers: Vec<(String, String)>,
-    /// Response body bytes.
-    pub body: Vec<u8>,
+    /// Response body bytes; borrowed when they are embedded in the binary.
+    pub body: Cow<'static, [u8]>,
 }
 
 impl AssetResponse {
     /// Builds a `200 OK` response with the given body and `Content-Type`.
-    pub fn ok(body: impl Into<Vec<u8>>, mime: impl Into<String>) -> Self {
+    pub fn ok(body: impl Into<Cow<'static, [u8]>>, mime: impl Into<String>) -> Self {
         Self {
             status: 200,
             headers: vec![("content-type".into(), mime.into())],

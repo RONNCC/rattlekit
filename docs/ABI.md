@@ -1,6 +1,8 @@
 # C ABI
 
-The host (Rust) calls the app backend (Rattle) through the C contract in [`abi/rattler.h`](../abi/rattler.h). The Rust declarations live in `crates/rattler/src/abi.rs`, behind the `backend` feature (default off). When no backend is linked, `rattler_dispatch` returns the JSON error `{"error":"no backend linked"}`. The real symbols are declared only on `target_os = "linux"`; other platforms compile a stub.
+> Status: **experimental, and not wired into the default IPC path.** The Rust `rattler` runtime today runs a Rust `CommandHandler` (`ipc::CommandHandler`), not the Rattle backend. This ABI is the contract for linking one in; `crates/rattler/src/abi.rs` is not called from `app.rs` or `ipc.rs`. It is also **Linux-only**: the real symbols are declared only on `target_os = "linux"` with the `backend` feature (default off), and other platforms compile a stub that returns an unsupported error.
+
+The host (Rust) calls the app backend (Rattle) through the C contract in [`abi/rattler.h`](../abi/rattler.h). The Rust declarations live in `crates/rattler/src/abi.rs`.
 
 ## Version
 
@@ -66,6 +68,17 @@ Rattle currently targets x86-64 Linux only, which is why `abi.rs` compiles the r
 If `out_cap` is smaller than the result, the backend returns `RATTLER_BUFFER_TOO_SMALL` and `*out_len` holds the required size. Any other failure returns `RATTLER_ERR`.
 
 `command` and `payload` are byte slices with explicit lengths; neither is NUL-terminated.
+
+### The sizing call runs the handler
+
+The size call is not a dry run: the backend has no separate size function, so it runs the handler to learn the result's length. The host calls the handler twice, once to size and once to fill (and may retry the fill if the answer grew, see `dispatch_two_phase` in `abi.rs`).
+
+The handler therefore must obey two rules:
+
+- **Pure on the sizing call.** A handler may be called more than once for one command with no side effect between the calls. It must return the same answer for the same input, and it must not mutate state, emit events, write files or append rows on any call it makes.
+- **Non-idempotent work must be safe to repeat, or deferred.** Work that cannot repeat safely (an emit, a write) must be idempotent, or done only once after the final fill call (or after the handler returns), never on the sizing call.
+
+A future ABI version may add a size-only flag so the backend can size without running the handler; v1 has none, so the contract above stands for every backend.
 
 ## Threading
 

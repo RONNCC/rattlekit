@@ -49,9 +49,9 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 
 | Path | Median |
 |---|---|
-| Embedded asset, `index.html` | 689 ns |
-| Embedded asset, 120 KB `main.js` | 2.06 µs |
-| Embedded asset, 2 MB `app.wasm` | 123 µs |
+| Embedded asset, `index.html` | 680 ns |
+| Embedded asset, 120 KB `main.js` | 533 ns |
+| Embedded asset, 2 MB `app.wasm` | 550 ns |
 | SPA fallback (extensionless miss) | 768 ns |
 | 404 | 430 ns |
 | Dev-dir miss (cached canonical root) | 7.09 µs |
@@ -68,11 +68,11 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 
 Reading:
 
-- The 2 MB asset cost is dominated by one body copy (`to_vec`, tracked as a `shortcut:` in `assets.rs`): a borrowed body would remove almost all of it.
+- Asset serving no longer depends on file size: bodies are borrowed (`Cow::Borrowed`) and lookups go through a per-table hash index. Before that, a 2 MB asset cost 121 µs (a full copy per request) and a 120 KB one 2.0 µs; now both are ~0.5 µs, flat.
 - A dev-dir miss costs 10x an embedded miss because it still touches the filesystem; embedded misses are pure in-memory comparisons.
 - IPC cost scales with payload size (JSON parse + re-serialize), not with message count: a small message is ~1.4 µs, so a 60 fps UI exchanging hundreds of messages per second spends well under a millisecond per frame in the host.
 - ACL resolution is tens of nanoseconds even with a glob-matched window and a deny rule, so enforcing it on every invoke is free.
-- The worker pool adds ~2.8 µs per concurrent message over the raw dispatch (11.1 µs for 4 roundtrips on 2 workers, i.e. thread handoff + response delivery), and a denied command is cheaper than a full one because it never reaches the handler. More workers is not faster for 4 tiny messages: 4 workers measure 15.7 µs, since oversubscription costs more in handoff than it saves.
+- Four concurrent roundtrips through the worker pool take **11.1 µs wall time** on 2 workers (thread handoff + response delivery included). This is the batch wall time for four messages, not per-message latency: each message overlaps the others, so dividing it by four would not give a per-message cost. A denied command is cheaper than a full one because it never reaches the handler. More workers is not faster for 4 tiny messages: 4 workers measure 15.7 µs, since oversubscription costs more in handoff than it saves.
 
 ## Takeaways
 

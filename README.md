@@ -4,6 +4,8 @@ A framework for building desktop apps with [Rattle](https://github.com/anthropic
 
 > Status: **0.0.1 early work**. APIs change without notice.
 
+The Rattle backend ABI is **experimental and not wired into the default IPC path**: today a Rust `CommandHandler` runs your commands, and linking a Rattle backend over the C ABI is Linux-only. See [`docs/ABI.md`](docs/ABI.md).
+
 ## Why RattleKit
 
 RattleKit never bundles a browser: it renders in the OS webview (WKWebView on macOS, WebKitGTK on Linux), so apps stay small and light.
@@ -68,6 +70,7 @@ Real apps built on the 0.0.1 runtime, each with its own design system:
 
 | Example | Shows |
 |---|---|
+| [`examples/hello`](examples/hello) | The smallest app: one command, one event |
 | [`examples/instrument`](examples/instrument) | Live events, system info, uptime, sandboxed directory reads |
 | [`examples/chat`](examples/chat) | Conversation CRUD, streaming replies over events |
 | [`examples/notes`](examples/notes) | Two-pane editor, search, JSON persistence |

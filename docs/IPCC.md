@@ -43,18 +43,24 @@ window.rattler = {
 
 ## Error shape
 
-A failed call resolves with `ok = false` and a payload of the form:
+A failed call resolves with `ok = false` and an error object:
 
 ```json
 { "error": "message" }
 ```
 
-Errors are generic. A denied command or an unknown command does not reveal whether the command exists or why it was denied.
+`InvokeError::App` adds the app's own fields:
+
+```json
+{ "error": "message", "code": "ErrorType", "data": { ... } }
+```
+
+The one deliberately opaque case is the allowlist. A denied command is answered exactly like an unknown one (`{"error":"command not found"}`), so a caller cannot probe which commands exist or why it was denied. Every other failure is intentionally detailed, so apps can react: `invalid payload: <serde message>` for a payload that does not deserialize, `backend error` when the backend fails or panics, and the app's `code`, `message` and `data` for a handler's own error.
 
 ## Security rules
 
 1. **Origin.** IPC is accepted only from the app's own origin, or the exact dev server origin in a debug build. The bridge is injected into every frame, so the origin check is the trust boundary.
 2. **Allowlist.** A command runs only if a capability grants `allow-<command>`. `deny-<command>` wins over an allow. Nothing is allowed by default: with no capabilities, every command is denied.
-3. **Generic errors.** Rejections return the same generic error shape, so a caller cannot probe the command table.
+3. **Opaque allowlist errors.** A denied command and an unknown command get the same `{"error":"command not found"}` answer, so a caller cannot probe the command table. Other errors are detailed on purpose (see Error shape).
 
 Permission ids: `allow-<command>`, `deny-<command>`, and `core:default`. `core:default` is reserved for the framework's own host commands and grants none today: `listen`/`emit` are bridge-local, not host commands.

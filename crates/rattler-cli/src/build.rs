@@ -31,7 +31,7 @@ pub fn run() -> Result<(), String> {
     run_hook(&config.build.before_build_command, "beforeBuildCommand")?;
 
     let status = Command::new("cargo")
-        .args(["build", "--release", "--features", "custom-protocol"])
+        .args(["build", "--release"])
         .current_dir(&host)
         .env("RATTLER_CONFIG", &config_path)
         .status()

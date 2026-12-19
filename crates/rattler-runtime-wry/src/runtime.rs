@@ -579,7 +579,7 @@ fn create_webview(
                 builder = builder.header(name, value);
             }
             builder
-                .body(Cow::Owned(response.body))
+                .body(response.body)
                 .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
         });
     }

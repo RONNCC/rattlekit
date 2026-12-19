@@ -94,11 +94,22 @@ fn ipc_roundtrip_through_app() {
         r#"window.__RATTLER__.resolve(9, false, {"error":"command not found"})"#
     );
 
-    // Malformed envelopes get no response.
+    // Malformed envelopes get no response, unless they name an id: then the
+    // frontend promise is settled with an error instead of hanging.
     assert_eq!(handle_raw(app.invoke_handler(), "{not json"), None);
     assert_eq!(
-        handle_raw(app.invoke_handler(), r#"{"id":1,"command":"echo"}"#),
-        None
+        handle_raw(app.invoke_handler(), r#"{"id":1,"command":"echo"}"#).unwrap(),
+        r#"window.__RATTLER__.resolve(1, false, {"error":"invalid message"})"#
+    );
+
+    // Oversized messages are rejected the same way.
+    let oversized = format!(
+        r#"{{"id":10,"command":"echo","payload":"{}"}}"#,
+        "x".repeat(rattler::ipc::MAX_MESSAGE_BYTES)
+    );
+    assert_eq!(
+        handle_raw(app.invoke_handler(), &oversized).unwrap(),
+        r#"window.__RATTLER__.resolve(10, false, {"error":"message too large"})"#
     );
     std::fs::remove_dir_all(&caps).unwrap();
 }

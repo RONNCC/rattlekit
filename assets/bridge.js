@@ -4,10 +4,17 @@
 (function () {
   var pending = new Map();
   var listeners = new Map();
+  // Monotonic from a random start, so ids do not repeat across page loads.
+  var nextId = crypto.getRandomValues(new Uint32Array(1))[0];
 
   function newId() {
     // Numeric id, matching the host's {id: u32, command, payload} envelope.
-    return crypto.getRandomValues(new Uint32Array(1))[0];
+    // A counter never reuses a live id (a random one could overwrite a
+    // pending entry and hang its promise); skipping pending covers wrap.
+    do {
+      nextId = (nextId + 1) >>> 0;
+    } while (pending.has(nextId));
+    return nextId;
   }
 
   window.__RATTLER__ = {

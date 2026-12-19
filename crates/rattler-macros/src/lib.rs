@@ -23,10 +23,10 @@ use syn::{FnArg, Path as CommandPath, ReturnType, Token, Type};
 ///
 /// The configuration comes from `RATTLER_CONFIG` when set, else
 /// `rattler.json` in `CARGO_MANIFEST_DIR`. Frontend assets are embedded from
-/// `build.frontendDist` whenever that directory exists, even when
-/// `build.devUrl` is set: the runtime only uses the dev URL in development,
-/// so a release build from a dev config still needs the embedded UI. The
-/// asset table is empty when the directory is missing.
+/// `build.frontendDist`, even when `build.devUrl` is set: the runtime only
+/// uses the dev URL in development, so a release build from a dev config
+/// still needs the embedded UI. A configured `frontendDist` that does not
+/// exist is a compile error; the asset table is empty only when it is unset.
 ///
 /// ```ignore
 /// use rattler::Builder;
@@ -380,7 +380,11 @@ fn assets(config_path: &Path, config: &Config) -> syn::Result<TokenStream2> {
     let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
     let dir = config_dir.join(&config.build.frontend_dist);
     if !dir.is_dir() {
-        return Ok(quote! { &[] });
+        // Embedding nothing would ship a release binary that 404s every asset.
+        return Err(syn::Error::new(
+            Span::call_site(),
+            format!("frontendDist {} does not exist", dir.display()),
+        ));
     }
     let root = dir.canonicalize().map_err(|err| {
         syn::Error::new(
@@ -455,9 +459,11 @@ fn capabilities(config_path: &Path, config: &Config) -> syn::Result<TokenStream2
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.is_dir() {
+        // symlink_metadata: a symlinked dir (or a cycle) is skipped, not followed.
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
             walk(root, &path, out)?;
-        } else if path.is_file() {
+        } else if meta.is_file() {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
