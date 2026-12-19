@@ -250,6 +250,21 @@ pub trait RuntimeBackend: Send + Sync {
         window: WindowId,
         attrs: WebviewAttributes,
     ) -> Result<WebviewId, RuntimeError>;
+    /// Changes the title of `window`.
+    ///
+    /// Callable from any thread: the change is applied on the runtime's loop
+    /// thread.
+    fn set_window_title(&self, window: WindowId, title: &str) -> Result<(), RuntimeError>;
+    /// Gives `window` focus.
+    ///
+    /// Callable from any thread: the change is applied on the runtime's loop
+    /// thread. Best effort, because tao reports no result for it.
+    fn focus_window(&self, window: WindowId);
+    /// Closes `window`, ending the runtime if it was the last one.
+    ///
+    /// Callable from any thread: the close is applied on the runtime's loop
+    /// thread.
+    fn close_window(&self, window: WindowId) -> Result<(), RuntimeError>;
     /// Runs `f` on the runtime's main thread.
     fn run_on_main_thread(&self, f: Box<dyn FnOnce() + Send>) -> Result<(), RuntimeError>;
     /// Evaluates `js` in the webview on the runtime's main thread.
@@ -282,6 +297,21 @@ impl RuntimeHandle {
         attrs: WebviewAttributes,
     ) -> Result<WebviewId, RuntimeError> {
         self.backend.create_webview(window, attrs)
+    }
+
+    /// Changes the title of `window`, from any thread.
+    pub fn set_window_title(&self, window: WindowId, title: &str) -> Result<(), RuntimeError> {
+        self.backend.set_window_title(window, title)
+    }
+
+    /// Gives `window` focus, from any thread.
+    pub fn focus_window(&self, window: WindowId) {
+        self.backend.focus_window(window)
+    }
+
+    /// Closes `window`, from any thread.
+    pub fn close_window(&self, window: WindowId) -> Result<(), RuntimeError> {
+        self.backend.close_window(window)
     }
 
     /// Runs `f` on the runtime's main thread.

@@ -53,6 +53,27 @@ pub enum RuntimeCommand {
         /// Source to evaluate.
         js: String,
     },
+    /// Change a window's title; the reply fires once it is applied.
+    SetWindowTitle {
+        /// Target window identifier.
+        window: u32,
+        /// New title.
+        title: String,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Give a window focus. tao reports no result, so nothing comes back.
+    FocusWindow {
+        /// Target window identifier.
+        window: u32,
+    },
+    /// Close a window; the reply fires once it is removed.
+    CloseWindow {
+        /// Target window identifier.
+        window: u32,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
     /// Run a boxed closure on the main thread.
     Task(Box<dyn FnOnce() + Send>),
 }
@@ -83,6 +104,16 @@ enum Pending {
     EvaluateScript {
         webview: u32,
         js: String,
+    },
+    SetWindowTitle {
+        window: u32,
+        title: String,
+    },
+    FocusWindow {
+        window: u32,
+    },
+    CloseWindow {
+        window: u32,
     },
     Task(Box<dyn FnOnce() + Send>),
 }
@@ -272,6 +303,43 @@ impl RuntimeBackend for WryBackend {
 
     fn evaluate_script(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError> {
         self.evaluate(webview, js)
+    }
+
+    fn set_window_title(&self, window: WindowId, title: &str) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            return self.queue(Pending::SetWindowTitle {
+                window: window.0,
+                title: title.to_string(),
+            });
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::SetWindowTitle {
+            window: window.0,
+            title: title.to_string(),
+            reply,
+        })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)?
+    }
+
+    fn focus_window(&self, window: WindowId) {
+        // tao reports no result for focus, so there is nothing to wait for.
+        let _ = if on_main_thread() {
+            self.queue(Pending::FocusWindow { window: window.0 })
+        } else {
+            self.send(RuntimeCommand::FocusWindow { window: window.0 })
+        };
+    }
+
+    fn close_window(&self, window: WindowId) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            return self.queue(Pending::CloseWindow { window: window.0 });
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::CloseWindow {
+            window: window.0,
+            reply,
+        })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)?
     }
 
     fn event_proxy(&self) -> EventProxy {
@@ -469,6 +537,10 @@ fn apply_pending(
         Pending::CreateWindow { id, attrs } => create_window(id, attrs, target, state),
         Pending::CreateWebview { id, window, attrs } => create_webview(id, window, attrs, state),
         Pending::EvaluateScript { webview, js } => evaluate_script(webview, &js, state),
+        Pending::SetWindowTitle { window, title } => set_window_title(window, &title, state),
+        Pending::FocusWindow { window } => focus_window(window, state),
+        // The run loop exits once no window remains, so the result is dropped.
+        Pending::CloseWindow { window } => close_window(window, state).map(|_| ()),
         Pending::Task(task) => {
             task();
             Ok(())
@@ -498,6 +570,27 @@ fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<Runtime
             if let Err(error) = result {
                 eprintln!("rattler: {error}");
             }
+        }
+        RuntimeCommand::SetWindowTitle {
+            window,
+            title,
+            reply,
+        } => {
+            let result =
+                MAIN.with(|main| set_window_title(window, &title, &mut main.borrow_mut()));
+            let _ = reply.send(result);
+        }
+        RuntimeCommand::FocusWindow { window } => {
+            let result = MAIN.with(|main| focus_window(window, &mut main.borrow_mut()));
+            if let Err(error) = result {
+                eprintln!("rattler: {error}");
+            }
+        }
+        RuntimeCommand::CloseWindow { window, reply } => {
+            let result = MAIN
+                .with(|main| close_window(window, &mut main.borrow_mut()))
+                .map(|_| ());
+            let _ = reply.send(result);
         }
         RuntimeCommand::Task(task) => task(),
     }
@@ -648,6 +741,37 @@ fn build_webview<'a>(
     }
 }
 
+/// Mutable entry of window `id`, or an error naming the unknown id.
+fn window_entry<V>(windows: &mut HashMap<u32, V>, id: u32) -> Result<&mut V, RuntimeError> {
+    windows
+        .get_mut(&id)
+        .ok_or_else(|| RuntimeError::Window(format!("unknown window {id}")))
+}
+
+/// Removes window `id`; returns whether the event loop should exit.
+fn take_window<V>(windows: &mut HashMap<u32, V>, id: u32) -> Result<bool, RuntimeError> {
+    windows
+        .remove(&id)
+        .ok_or_else(|| RuntimeError::Window(format!("unknown window {id}")))?;
+    Ok(exits_after_close(windows.len()))
+}
+
+fn set_window_title(id: u32, title: &str, state: &mut MainState) -> Result<(), RuntimeError> {
+    window_entry(&mut state.windows, id)?.window.set_title(title);
+    Ok(())
+}
+
+fn focus_window(id: u32, state: &mut MainState) -> Result<(), RuntimeError> {
+    window_entry(&mut state.windows, id)?.window.set_focus();
+    Ok(())
+}
+
+/// Closes window `id`; returns whether the event loop should exit. The
+/// webviews drop before the window because of `WindowState`'s field order.
+fn close_window(id: u32, state: &mut MainState) -> Result<bool, RuntimeError> {
+    take_window(&mut state.windows, id)
+}
+
 fn evaluate_script(webview: u32, js: &str, state: &MainState) -> Result<(), RuntimeError> {
     for entry in state.windows.values() {
         if let Some((_, view)) = entry.webviews.iter().find(|(id, _)| *id == webview) {
@@ -756,5 +880,26 @@ mod tests {
     fn closing_last_window_exits() {
         assert!(exits_after_close(0));
         assert!(!exits_after_close(1));
+    }
+
+    #[test]
+    fn take_window_removes_only_the_named_window() {
+        let mut windows = HashMap::from([(0u32, "a"), (1, "b")]);
+        assert!(!take_window(&mut windows, 0).expect("window 0 exists"));
+        assert_eq!(windows.keys().copied().collect::<Vec<_>>(), vec![1]);
+        assert!(take_window(&mut windows, 1).expect("window 1 exists"));
+        assert!(windows.is_empty());
+    }
+
+    #[test]
+    fn unknown_window_is_an_error() {
+        let mut windows = HashMap::from([(0u32, "a")]);
+        for error in [
+            take_window(&mut windows, 7).unwrap_err(),
+            window_entry(&mut windows, 7).err().unwrap(),
+        ] {
+            assert!(matches!(error, RuntimeError::Window(ref message) if message == "unknown window 7"));
+        }
+        assert!(window_entry(&mut windows, 0).is_ok());
     }
 }
