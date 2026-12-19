@@ -52,8 +52,10 @@ impl Builder {
     }
 
     /// Overrides where capability files referenced by the config are read
-    /// from (`<rattler.json dir>/capabilities` by default, the convention
-    /// `rattler init`, the examples and the docs use).
+    /// from. An explicit override wins over embedded capabilities; without
+    /// one the capabilities embedded by `generate_context!` are used, falling
+    /// back to `<rattler.json dir>/capabilities` (the convention `rattler
+    /// init`, the examples and the docs use) when none are embedded.
     pub fn capabilities_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.capabilities_dir = Some(dir.into());
         self
@@ -79,13 +81,18 @@ impl Builder {
         let asset_resolver = self
             .asset_resolver
             .unwrap_or(AssetResolver::Embedded(context.assets()));
-        // shortcut: capability files load from disk at build() time instead
-        // of being embedded by generate_context! (the macro crate cannot be
-        // changed here). Embed them once the macro emits them next to assets.
-        let capabilities_dir = self
-            .capabilities_dir
-            .unwrap_or_else(|| default_capabilities_dir(context.config_path()));
-        let acl = Acl::from_config(context.config(), &capabilities_dir)?;
+        // An explicit directory wins; otherwise use the capabilities
+        // generate_context! embedded, falling back to disk for dev builds.
+        let acl = match self.capabilities_dir {
+            Some(dir) => Acl::from_config(context.config(), &dir)?,
+            None if !context.capabilities().is_empty() => {
+                Acl::from_embedded(context.capabilities(), context.config())?
+            }
+            None => Acl::from_config(
+                context.config(),
+                &default_capabilities_dir(context.config_path()),
+            )?,
+        };
         Ok(App::new(
             context,
             self.invoke_handler.unwrap_or_else(|| Box::new(deny_all)),
@@ -101,9 +108,9 @@ impl Builder {
     }
 }
 
-/// Where capability files live when [`Builder::capabilities_dir`] is not
-/// set: `capabilities/` next to `rattler.json`, else `capabilities/` in the
-/// current directory.
+/// Where capability files live when neither an override nor embedded
+/// capabilities are available: `capabilities/` next to `rattler.json`, else
+/// `capabilities/` in the current directory.
 fn default_capabilities_dir(config_path: Option<&std::path::Path>) -> std::path::PathBuf {
     match config_path.and_then(std::path::Path::parent) {
         Some(dir) => dir.join("capabilities"),
@@ -129,7 +136,7 @@ mod tests {
                 "app":{"security":{"capabilities":["default"]}}}"#,
         )
         .unwrap();
-        Context::new(config, ASSETS)
+        Context::new(config, ASSETS, &[])
     }
 
     fn capabilities_dir(name: &str) -> std::path::PathBuf {

@@ -550,6 +550,7 @@ fn create_webview(
         initialization_script,
         ipc_handler,
         custom_protocols,
+        allowed_origins,
     } = attrs;
     let mut builder = WebViewBuilder::new().with_url(url);
     for script in initialization_script {
@@ -583,22 +584,39 @@ fn create_webview(
         });
     }
 
-    let webview = build_webview(builder, tao_window, &schemes)?;
+    let webview = build_webview(builder, tao_window, &schemes, &allowed_origins)?;
     webviews.push((id, webview));
     Ok(())
 }
 
-/// Whether `url` may be navigated to: the app's custom protocol or a blank
-/// page. Anything else (http, https, file, data) is rejected.
-fn navigation_allowed(url: &str, schemes: &[String]) -> bool {
+/// Whether `url` may be navigated to: the app's custom protocol, a blank
+/// page, or one of the extra allowed origins (the dev server). Anything
+/// else (http, https, file, data) is rejected.
+fn navigation_allowed(url: &str, schemes: &[String], allowed_origins: &[String]) -> bool {
     if url == "about:blank" {
         return true;
+    }
+    if let Some(origin) = origin_of(url) {
+        if allowed_origins
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
+        {
+            return true;
+        }
     }
     url.split_once(':').is_some_and(|(scheme, _)| {
         schemes
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
     })
+}
+
+/// `http://localhost:5173/app` -> `http://localhost:5173`, scheme
+/// lowercased; `None` when `url` is not absolute.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    Some(format!("{}://{authority}", scheme.to_ascii_lowercase()))
 }
 
 /// The IPC message for a request posted by the webview of `window`.
@@ -614,11 +632,16 @@ fn build_webview<'a>(
     builder: WebViewBuilder<'a>,
     window: &'a Window,
     schemes: &[String],
+    allowed_origins: &[String],
 ) -> Result<WebView, RuntimeError> {
-    // Only the app's own protocol may be navigated to: a page loaded from
-    // http, file or data must never inherit the IPC bridge.
+    // Only the app's own protocol (and the configured dev origin) may be
+    // navigated to: a page loaded from elsewhere must never inherit the
+    // IPC bridge.
     let schemes = schemes.to_vec();
-    let builder = builder.with_navigation_handler(move |url| navigation_allowed(&url, &schemes));
+    let allowed_origins = allowed_origins.to_vec();
+    let builder = builder.with_navigation_handler(move |url| {
+        navigation_allowed(&url, &schemes, &allowed_origins)
+    });
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::WindowExtUnix;
@@ -707,15 +730,38 @@ mod tests {
     #[test]
     fn navigation_is_limited_to_the_app_protocol() {
         let schemes = vec!["rattler".to_string()];
-        assert!(navigation_allowed("rattler://localhost/index.html", &schemes));
-        assert!(navigation_allowed("about:blank", &schemes));
+        assert!(navigation_allowed("rattler://localhost/index.html", &schemes, &[]));
+        assert!(navigation_allowed("about:blank", &schemes, &[]));
         for url in [
             "http://example.com/",
             "https://example.com/",
             "file:///etc/passwd",
             "data:text/html,hi",
         ] {
-            assert!(!navigation_allowed(url, &schemes), "{url} must not navigate");
+            assert!(
+                !navigation_allowed(url, &schemes, &[]),
+                "{url} must not navigate"
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_accepts_configured_origins_only() {
+        let schemes = vec!["rattler".to_string()];
+        let origins = vec!["http://localhost:5173".to_string()];
+        assert!(navigation_allowed("http://localhost:5173/", &schemes, &origins));
+        assert!(navigation_allowed("http://localhost:5173/app?x=1", &schemes, &origins));
+        assert!(navigation_allowed("HTTP://LocalHost:5173/", &schemes, &origins));
+        for url in [
+            "http://localhost:51730/",
+            "http://localhost:5173.evil.com/",
+            "https://localhost:5173/",
+            "http://example.com/",
+        ] {
+            assert!(
+                !navigation_allowed(url, &schemes, &origins),
+                "{url} must not navigate"
+            );
         }
     }
 

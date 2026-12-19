@@ -174,6 +174,18 @@ pub struct WebviewAttributes {
     pub ipc_handler: Option<Box<dyn Fn(IpcMessage) + Send + Sync>>,
     /// Custom protocols served to the webview.
     pub custom_protocols: Vec<CustomProtocol>,
+    /// Extra origins (`scheme://host:port`) the webview may navigate to and
+    /// send IPC from, beyond the custom protocols. The dev server sets it
+    /// in development; production leaves it empty.
+    pub allowed_origins: Vec<String>,
+}
+
+impl WebviewAttributes {
+    /// Sets extra origins the webview may navigate to and send IPC from.
+    pub fn with_allowed_origins(mut self, origins: Vec<String>) -> Self {
+        self.allowed_origins = origins;
+        self
+    }
 }
 
 impl fmt::Debug for WebviewAttributes {
@@ -186,6 +198,7 @@ impl fmt::Debug for WebviewAttributes {
                 &self.ipc_handler.as_ref().map(|_| "<handler>"),
             )
             .field("custom_protocols", &self.custom_protocols)
+            .field("allowed_origins", &self.allowed_origins)
             .finish()
     }
 }

@@ -15,7 +15,7 @@ static ASSETS: &[(&str, &[u8])] = &[("/index.html", b"<html></html>")];
 
 fn context(config: &str) -> Context {
     let config: Config = serde_json::from_str(config).unwrap();
-    Context::new(config, ASSETS)
+    Context::new(config, ASSETS, &[])
 }
 
 /// A capabilities directory holding `default.json` (referenced as

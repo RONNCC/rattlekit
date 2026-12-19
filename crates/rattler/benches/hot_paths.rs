@@ -7,7 +7,7 @@ use std::time::Duration;
 use criterion::{criterion_group, criterion_main, Criterion};
 use rattler::acl::Acl;
 use rattler::assets::{handle, AssetRequest, AssetResolver};
-use rattler::ipc::{handle_raw, CommandHandler, Invoke, InvokeError, InvokeResponse};
+use rattler::ipc::{handle_raw, CommandHandler, Invoke, InvokeError, InvokeResponse, WorkerPool};
 use rattler_config::config::Config;
 
 /// A UI-sized embedded asset table: index.html plus a few larger files.
@@ -37,6 +37,7 @@ fn config() -> Config {
 fn handler(invoke: Invoke) -> InvokeResponse {
     match invoke.command() {
         "echo" => Ok(invoke.payload().clone()),
+        "greet" => Ok(serde_json::json!({ "message": "hello" })),
         _ => Err(InvokeError::CommandNotFound),
     }
 }
@@ -92,6 +93,36 @@ fn bench_ipc(c: &mut Criterion) {
     group.finish();
 }
 
+/// End-to-end IPC through the real worker pool, ACL included: submit one
+/// message and wait for its response script.
+fn bench_ipc_pool(c: &mut Criterion) {
+    use std::sync::Arc;
+
+    let mut group = c.benchmark_group("ipc pool");
+    group.measurement_time(Duration::from_secs(2));
+    let raw = r#"{"id":42,"command":"greet","payload":{"name":"bench"}}"#;
+
+    // Setup is one roundtrip on a reused pool: 4 concurrent invokes wait for
+    // 4 replies, so the bench measures steady-state throughput, not spawn cost.
+    group.bench_function("roundtrip greet x4 concurrent (4 workers)", |b| {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let pool = WorkerPool::new(4, move |script: String, _| {
+            let _ = tx.send(script);
+        });
+        let acl = Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
+        let handler = Arc::new(handler as fn(Invoke) -> InvokeResponse);
+        b.iter(|| {
+            for _ in 0..4 {
+                assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), raw.into()));
+            }
+            for _ in 0..4 {
+                black_box(rx.recv().expect("response"));
+            }
+        });
+    });
+    group.finish();
+}
+
 /// One capability for window `main`: allow `greet` and `secret`, deny `secret`.
 fn acl_config() -> Config {
     serde_json::from_str(
@@ -131,5 +162,5 @@ fn bench_acl(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_assets, bench_ipc, bench_acl);
+criterion_group!(benches, bench_assets, bench_ipc, bench_acl, bench_ipc_pool);
 criterion_main!(benches);

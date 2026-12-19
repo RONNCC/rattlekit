@@ -20,14 +20,20 @@ use crate::manager::Manager;
 pub struct Context {
     config: Config,
     assets: &'static [(&'static str, &'static [u8])],
+    capabilities: &'static [(&'static str, &'static str)],
     config_path: Option<std::path::PathBuf>,
 }
 
 impl Context {
-    pub fn new(config: Config, assets: &'static [(&'static str, &'static [u8])]) -> Self {
+    pub fn new(
+        config: Config,
+        assets: &'static [(&'static str, &'static [u8])],
+        capabilities: &'static [(&'static str, &'static str)],
+    ) -> Self {
         Self {
             config,
             assets,
+            capabilities,
             config_path: None,
         }
     }
@@ -38,10 +44,14 @@ impl Context {
     ///
     /// Panics if `raw` is not a valid `rattler.json`, which means the
     /// config was not validated at build time.
-    pub fn from_json(raw: &str, assets: &'static [(&'static str, &'static [u8])]) -> Self {
+    pub fn from_json(
+        raw: &str,
+        assets: &'static [(&'static str, &'static [u8])],
+        capabilities: &'static [(&'static str, &'static str)],
+    ) -> Self {
         let config =
             serde_json::from_str(raw).expect("generate_context!: rattler.json is not valid");
-        let mut context = Self::new(config, assets);
+        let mut context = Self::new(config, assets, capabilities);
         context.config_path = std::env::var_os("RATTLER_CONFIG").map(std::path::PathBuf::from);
         context
     }
@@ -52,6 +62,11 @@ impl Context {
 
     pub fn assets(&self) -> &'static [(&'static str, &'static [u8])] {
         self.assets
+    }
+
+    /// Capability file contents embedded at compile time, by name.
+    pub fn capabilities(&self) -> &'static [(&'static str, &'static str)] {
+        self.capabilities
     }
 
     /// Where the config was loaded from, when known (`RATTLER_CONFIG`).
@@ -140,6 +155,9 @@ impl App {
             manager: _,
             acl,
         } = self;
+        // `rattler dev` exports the dev server URL; `build.devUrl` is the
+        // fallback, and the embedded assets are used when neither is set.
+        let dev_url = dev_url(std::env::var("RATTLER_DEV_URL").ok(), config.build.dev_url.clone());
         let windows = if config.app.windows.is_empty() {
             vec![config.default_window()]
         } else {
@@ -204,6 +222,11 @@ impl App {
             }
         });
 
+        // The dev server (if any) is the only other origin the bridge
+        // trusts: `rattler dev` loads the frontend from it.
+        let dev_origin = dev_url.as_deref().and_then(origin_of);
+        // Empty in production, so the webview may only navigate to the app.
+        let allowed_origins: Vec<String> = dev_origin.iter().cloned().collect();
         let ipc_handler = {
             let handler: Arc<dyn CommandHandler + Send + Sync> = handler;
             let acl = Arc::clone(&acl);
@@ -213,7 +236,7 @@ impl App {
             Box::new(move |message: rattler_runtime::IpcMessage| {
                 // Only the app's own pages may talk over the bridge; a
                 // navigated page keeps the injected IPC object otherwise.
-                if !message.uri.starts_with("rattler:") {
+                if !trusted_origin(&message.uri, dev_origin.as_deref()) {
                     eprintln!("rattler: ipc message from foreign origin {:?} dropped", message.uri);
                     return;
                 }
@@ -224,11 +247,13 @@ impl App {
         };
 
         // Every window gets the same bridge, IPC handler and protocol.
+        let initial_url = webview_url(dev_url.as_deref());
         let webview_attrs = move || WebviewAttributes {
-            url: "rattler://localhost/".into(),
+            url: initial_url.clone(),
             initialization_script: vec![assets::BRIDGE_JS.into()],
             ipc_handler: Some(ipc_handler.clone()),
             custom_protocols: vec![protocol.clone()],
+            allowed_origins: allowed_origins.clone(),
         };
 
         let webviews_for_run = Arc::clone(&webviews);
@@ -292,6 +317,37 @@ fn validate_window_labels(
         }
     }
     Ok(())
+}
+
+/// The dev server URL: the runtime env `rattler dev` sets wins over
+/// `build.devUrl`; an empty value counts as unset.
+fn dev_url(env: Option<String>, config: Option<String>) -> Option<String> {
+    env.or(config).filter(|url| !url.is_empty())
+}
+
+/// The initial webview URL: the dev server when one is configured, else
+/// the embedded assets served over `rattler://`.
+fn webview_url(dev_url: Option<&str>) -> String {
+    dev_url
+        .filter(|url| !url.is_empty())
+        .map_or_else(|| "rattler://localhost/".to_string(), str::to_owned)
+}
+
+/// `http://localhost:5173/app` -> `http://localhost:5173`; `None` when `url`
+/// has no scheme. The origin is what IPC messages from the page carry.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Whether `uri` may talk over the bridge: the app protocol, or the dev
+/// server origin when one is configured.
+fn trusted_origin(uri: &str, dev_origin: Option<&str>) -> bool {
+    if uri.starts_with("rattler:") {
+        return true;
+    }
+    dev_origin.is_some_and(|origin| uri == origin || uri.starts_with(&format!("{origin}/")))
 }
 
 /// The webview of `window`, if that window is open.
@@ -364,6 +420,45 @@ mod tests {
         assert!(validate_window_labels(&[window("main"), window("settings")]).is_ok());
         assert!(validate_window_labels(&[window("main"), window("main")]).is_err());
         assert!(validate_window_labels(&[window("")]).is_err());
+    }
+
+    #[test]
+    fn dev_url_wins_over_embedded_assets() {
+        assert_eq!(webview_url(Some("http://localhost:5173")), "http://localhost:5173");
+        assert_eq!(webview_url(None), "rattler://localhost/");
+        assert_eq!(webview_url(Some("")), "rattler://localhost/");
+    }
+
+    #[test]
+    fn env_dev_url_wins_over_config() {
+        let env = Some("http://localhost:5173".to_string());
+        let config = Some("http://localhost:4000".to_string());
+        assert_eq!(dev_url(env.clone(), config).as_deref(), Some("http://localhost:5173"));
+        assert_eq!(dev_url(None, Some("http://localhost:4000".into())).as_deref(), Some("http://localhost:4000"));
+        assert_eq!(dev_url(None, None), None);
+        assert_eq!(dev_url(Some(String::new()), None), None);
+    }
+
+    #[test]
+    fn dev_origin_is_the_scheme_and_authority() {
+        assert_eq!(
+            origin_of("http://localhost:5173/app?x=1").as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert_eq!(origin_of("rattler://localhost/index.html").as_deref(), Some("rattler://localhost"));
+        assert_eq!(origin_of("nonsense"), None);
+    }
+
+    #[test]
+    fn bridge_trusts_app_protocol_and_configured_dev_origin() {
+        let dev = Some("http://localhost:5173");
+        assert!(trusted_origin("rattler://localhost/index.html", dev));
+        assert!(trusted_origin("http://localhost:5173/", dev));
+        assert!(trusted_origin("http://localhost:5173", dev));
+        assert!(!trusted_origin("http://localhost:51730/", dev));
+        assert!(!trusted_origin("https://example.com/", dev));
+        // Production: only the app protocol.
+        assert!(!trusted_origin("http://localhost:5173/", None));
     }
 
     #[test]

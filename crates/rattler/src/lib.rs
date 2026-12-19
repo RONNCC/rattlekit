@@ -15,7 +15,7 @@ pub use builder::Builder;
 pub use error::Error;
 pub use ipc::{Invoke, InvokeError, InvokeResponse};
 pub use manager::Manager;
-pub use rattler_macros::{generate_context, generate_handler};
+pub use rattler_macros::{command, generate_context, generate_handler};
 
 /// Result alias for fallible Rattler operations.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

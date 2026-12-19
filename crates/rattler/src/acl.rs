@@ -60,6 +60,22 @@ impl Rule {
     }
 }
 
+/// A reference's file name: `default` -> `default.json`.
+pub fn capability_file(reference: &str) -> String {
+    if reference.ends_with(".json") {
+        reference.to_string()
+    } else {
+        format!("{reference}.json")
+    }
+}
+
+/// The key a reference is embedded under: its file stem, so
+/// `default`, `default.json` and `capabilities/default.json` all match `default`.
+pub fn capability_key(reference: &str) -> &str {
+    let name = reference.rsplit('/').next().unwrap_or(reference);
+    name.strip_suffix(".json").unwrap_or(name)
+}
+
 /// Resolved allowlist.
 #[derive(Debug, Default, Clone)]
 pub struct Acl {
@@ -75,17 +91,45 @@ impl Acl {
             let rule = match entry {
                 CapabilityEntry::Inline(cap) => Rule::new(cap)?,
                 CapabilityEntry::Reference(name) => {
-                    let file = if name.ends_with(".json") {
-                        name.clone()
-                    } else {
-                        format!("{name}.json")
-                    };
-                    let path = capabilities_dir.join(file);
+                    let path = capabilities_dir.join(capability_file(name));
                     let text = std::fs::read_to_string(&path).map_err(|e| {
                         Error::capability(format!("capability {}: {e}", path.display()))
                     })?;
                     let cap: Capability = serde_json::from_str(&text).map_err(|e| {
                         Error::capability(format!("capability {}: {e}", path.display()))
+                    })?;
+                    Rule::new(&cap)?
+                }
+            };
+            rules.push(rule);
+        }
+        Ok(Self { rules })
+    }
+
+    /// Build the allowlist from embedded capability contents, as
+    /// `generate_context!` pairs them `(name, contents)`. A reference missing
+    /// from the table is an error naming it.
+    pub fn from_embedded(
+        embedded: &[(&str, &str)],
+        config: &Config,
+    ) -> Result<Self, Error> {
+        let mut rules = Vec::new();
+        for entry in &config.app.security.capabilities {
+            let rule = match entry {
+                CapabilityEntry::Inline(cap) => Rule::new(cap)?,
+                CapabilityEntry::Reference(name) => {
+                    let stem = capability_key(name);
+                    let text = embedded
+                        .iter()
+                        .find(|(key, _)| *key == stem)
+                        .map(|(_, text)| *text)
+                        .ok_or_else(|| {
+                            Error::capability(format!(
+                                "capability {stem} is not embedded at build time"
+                            ))
+                        })?;
+                    let cap: Capability = serde_json::from_str(text).map_err(|e| {
+                        Error::capability(format!("capability {stem}: {e}"))
                     })?;
                     Rule::new(&cap)?
                 }
