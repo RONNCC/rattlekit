@@ -61,28 +61,7 @@ impl Rule {
     }
 }
 
-/// A reference's file name: its last path segment, with `.json` appended if
-/// missing. `default`, `default.json` and `capabilities/default.json` all give
-/// `default.json`.
-///
-/// A reference names a capability by file name only: any leading path is
-/// discarded, so every reference resolves under the one capabilities dir.
-pub fn capability_file(reference: &str) -> String {
-    let name = reference.rsplit('/').next().unwrap_or(reference);
-    if name.ends_with(".json") {
-        name.to_string()
-    } else {
-        format!("{name}.json")
-    }
-}
-
-/// The key a reference is embedded under: its file stem, by the same rule as
-/// [`capability_file`], so `default`, `default.json` and
-/// `capabilities/default.json` all match `default`.
-pub fn capability_key(reference: &str) -> &str {
-    let name = reference.rsplit('/').next().unwrap_or(reference);
-    name.strip_suffix(".json").unwrap_or(name)
-}
+pub use rattler_config::capability::{capability_file, capability_key};
 
 /// Resolved allowlist.
 #[derive(Debug, Default, Clone)]
@@ -100,7 +79,10 @@ impl Acl {
             let rule = match entry {
                 CapabilityEntry::Inline(cap) => Rule::new(cap)?,
                 CapabilityEntry::Reference(name) => {
-                    let path = capabilities_dir.join(capability_file(name));
+                    // The normalized reference already carries `capabilities/`.
+                    let file = capability_file(name);
+                    let path =
+                        capabilities_dir.join(file.strip_prefix("capabilities/").unwrap_or(&file));
                     let text = std::fs::read_to_string(&path).map_err(|e| {
                         Error::capability(format!("capability {}: {e}", path.display()))
                     })?;
@@ -231,11 +213,37 @@ mod tests {
         // A reference names a capability by file name: every form gives the
         // same file name and embedded key.
         for reference in ["default", "default.json", "capabilities/default.json"] {
-            assert_eq!(capability_file(reference), "default.json", "{reference}");
-            assert_eq!(capability_key(reference), "default", "{reference}");
+            assert_eq!(
+                capability_file(reference),
+                "capabilities/default.json",
+                "{reference}"
+            );
+            assert_eq!(
+                capability_key(reference),
+                "capabilities/default",
+                "{reference}"
+            );
         }
-        assert_eq!(capability_file("nested/dir/other.json"), "other.json");
-        assert_eq!(capability_key("nested/dir/other"), "other");
+        assert_eq!(
+            capability_file("nested/dir/other.json"),
+            "nested/dir/other.json"
+        );
+        assert_eq!(capability_key("nested/dir/other"), "nested/dir/other");
+    }
+
+    #[test]
+    fn same_file_name_in_different_dirs_does_not_collide() {
+        let a_text = r#"{"identifier":"a","windows":["main"],"permissions":["allow-greet"]}"#;
+        let b_text = r#"{"identifier":"b","windows":["main"],"permissions":["allow-ping"]}"#;
+        let embedded: &[(&str, &str)] = &[("a/default", a_text), ("b/default", b_text)];
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "productName": "t", "version": "0.0.1", "identifier": "com.example.t",
+            "app": {"security": {"capabilities": ["a/default.json", "b/default.json"]}},
+        }))
+        .unwrap();
+        let acl = Acl::from_embedded(embedded, &config).unwrap();
+        assert!(acl.resolve("main", "greet"));
+        assert!(acl.resolve("main", "ping"));
     }
 
     fn reference_config(reference: &str) -> Config {
@@ -254,7 +262,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let text = r#"{"identifier":"default","windows":["main"],"permissions":["allow-greet"]}"#;
         std::fs::write(dir.join("default.json"), text).unwrap();
-        let embedded: &[(&str, &str)] = &[("default", text)];
+        let embedded: &[(&str, &str)] = &[("capabilities/default", text)];
 
         for reference in ["default", "default.json", "capabilities/default.json"] {
             let config = reference_config(reference);

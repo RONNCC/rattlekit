@@ -8,7 +8,7 @@ use rattler_config::config::Config;
 
 static ASSETS: &[(&str, &[u8])] = &[("/index.html", b"<html></html>")];
 static CAPABILITIES: &[(&str, &str)] = &[(
-    "default",
+    "capabilities/default",
     r#"{"identifier":"default","windows":["main"],"permissions":["allow-echo"]}"#,
 )];
 

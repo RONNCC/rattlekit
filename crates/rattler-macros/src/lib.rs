@@ -352,41 +352,35 @@ fn assets(config_path: &Path, config: &Config) -> syn::Result<TokenStream2> {
 /// `(name, contents)`. References resolve under `<config dir>/capabilities/`.
 /// Inline capabilities are handled at runtime, so they are skipped here.
 fn capabilities(config_path: &Path, config: &Config) -> syn::Result<TokenStream2> {
-    use rattler_config::capability::CapabilityEntry;
+    use rattler_config::capability::{capability_file, capability_key, CapabilityEntry};
 
     let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
     let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for entry in &config.app.security.capabilities {
         let CapabilityEntry::Reference(name) = entry else {
             continue;
         };
-        // Same rule as Acl::from_config: the reference is relative to the
-        // config dir (`capabilities/default.json`), or a bare name under
-        // `capabilities/` (`default`). The embedded key is the file stem.
-        let file = if name.ends_with(".json") {
-            name.clone()
-        } else {
-            format!("{name}.json")
-        };
-        let stem = file
-            .rsplit('/')
-            .next()
-            .unwrap_or(&file)
-            .strip_suffix(".json")
-            .unwrap_or(&file)
-            .to_string();
-        let path = if name.contains('/') {
-            config_dir.join(&file)
-        } else {
-            config_dir.join("capabilities").join(&file)
-        };
+        // Same rule as Acl::from_config, shared from rattler-config: a bare
+        // name is under `capabilities/`, and the whole reference is the key,
+        // so `a/default.json` and `b/default.json` never collide.
+        let file = capability_file(name);
+        let key = capability_key(name);
+        if !seen.insert(key.clone()) {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                format!("capability {key} is referenced twice"),
+            ));
+        }
+        // `capability_file` is relative to the config dir.
+        let path = config_dir.join(&file);
         let text = std::fs::read_to_string(&path).map_err(|err| {
             syn::Error::new(
                 Span::call_site(),
                 format!("failed to read capability {}: {err}", path.display()),
             )
         })?;
-        entries.push(quote! { (#stem, #text) });
+        entries.push(quote! { (#key, #text) });
     }
     Ok(quote! { &[ #(#entries),* ] })
 }

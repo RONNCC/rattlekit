@@ -22,35 +22,26 @@ pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 
 /// root would be wrong as soon as a second resolver points elsewhere.
 static DEV_ROOTS: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
 
-/// Embedded tables indexed by relative path, one map per distinct table.
-/// Keyed by the table's (address, length) so several tables in one process
-/// (tests) stay independent.
-type EmbeddedIndex = HashMap<&'static str, (&'static str, &'static [u8])>;
+/// Whether an embedded table is sorted by path, the order `generate_context!`
+/// emits and `embedded_lookup` relies on.
+pub fn embedded_is_sorted(entries: &[(&str, &[u8])]) -> bool {
+    entries.windows(2).all(|pair| pair[0].0 <= pair[1].0)
+}
 
-static EMBEDDED_INDEX: OnceLock<Mutex<HashMap<(usize, usize), EmbeddedIndex>>> = OnceLock::new();
-
-/// Look up `rel` in an embedded table, building its index map once.
-/// `rel` maps to the table's original `(path, data)` pair.
+/// Look up `rel` in an embedded table by binary search: no index, no lock and
+/// no allocation on the request path.
+///
+/// The table must be sorted by path (`generate_context!` guarantees it, and
+/// `Builder::build` rejects a table that is not, see [`embedded_is_sorted`]).
 fn embedded_lookup(
     entries: &'static [(&'static str, &'static [u8])],
     rel: &str,
 ) -> Option<(&'static str, &'static [u8])> {
-    let key = (entries.as_ptr() as usize, entries.len());
-    let cache = EMBEDDED_INDEX.get_or_init(Default::default);
-    let Ok(mut cache) = cache.lock() else {
-        // Poisoned: fall back to the linear scan rather than serving nothing.
-        return entries
-            .iter()
-            .find(|(path, _)| path.strip_prefix('/') == Some(rel))
-            .map(|(path, data)| (*path, *data));
-    };
-    let index = cache.entry(key).or_insert_with(|| {
-        entries
-            .iter()
-            .filter_map(|(path, data)| Some((path.strip_prefix('/')?, (*path, *data))))
-            .collect()
-    });
-    index.get(rel).copied()
+    let index = entries
+        .binary_search_by(|(path, _)| path.strip_prefix('/').unwrap_or(path).cmp(rel))
+        .ok()?;
+    let (path, data) = entries[index];
+    Some((path, data))
 }
 
 /// Canonicalize a `DevDir` root, caching only successes. A miss is retried:
@@ -185,8 +176,9 @@ fn serve(
                 if embedded {
                     // Embedded assets ship unhashed (`main.js`), so an app
                     // update could keep serving stale bytes from the webview
-                    // cache. Revalidate every time: the bytes are in memory,
-                    // so a 304 costs nothing.
+                    // cache. Revalidate every time. No validators are sent,
+                    // so a revalidation is a full 200, but the bytes are in
+                    // memory and the cost is a memory copy.
                     "no-cache"
                 } else {
                     // DevDir files change on disk: never cache them.
@@ -332,12 +324,35 @@ fn is_html(mime: &str) -> bool {
 mod tests {
     use super::*;
 
+    // Sorted by path, as `generate_context!` emits it.
     static EMBEDDED: &[(&str, &[u8])] = &[
-        ("/index.html", b"<html>index</html>"),
         ("/app.js", b"console.log(1)"),
+        ("/index.html", b"<html>index</html>"),
         ("/main.js", b"console.log(2)"),
         ("/style.css", b"body{}"),
     ];
+
+    #[test]
+    fn binary_search_finds_every_entry_and_nothing_else() {
+        assert!(embedded_is_sorted(EMBEDDED));
+        for (path, data) in EMBEDDED {
+            let rel = path.trim_start_matches('/');
+            assert_eq!(
+                embedded_lookup(EMBEDDED, rel),
+                Some((*path, *data)),
+                "{rel}"
+            );
+        }
+        for miss in ["", "app", "app.jss", "zzz.js", "index.htm", "/app.js"] {
+            assert_eq!(embedded_lookup(EMBEDDED, miss), None, "{miss:?}");
+        }
+    }
+
+    #[test]
+    fn an_unsorted_table_is_detected() {
+        let unsorted: &[(&str, &[u8])] = &[("/b.js", b""), ("/a.js", b"")];
+        assert!(!embedded_is_sorted(unsorted));
+    }
 
     fn config(csp: Option<&str>) -> rattler_config::config::Config {
         serde_json::from_str(&format!(
@@ -509,8 +524,8 @@ mod tests {
     #[test]
     fn embedded_tables_resolve_independently() {
         static OTHER: &[(&str, &[u8])] = &[
-            ("/index.html", b"<html>other</html>"),
             ("/app.js", b"other.js"),
+            ("/index.html", b"<html>other</html>"),
         ];
         let request = |table: &'static [(&'static str, &'static [u8])], path: &str| {
             handle(

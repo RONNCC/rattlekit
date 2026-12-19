@@ -30,6 +30,36 @@ pub struct Capability {
     pub permissions: Vec<Permission>,
 }
 
+/// A reference's normalized name: `.json` appended if missing, and a bare name
+/// (`default`) placed under `capabilities/`. `default`, `default.json` and
+/// `capabilities/default.json` all give `capabilities/default.json`, while
+/// `a/default.json` and `b/default.json` stay distinct.
+///
+/// The whole reference is kept, not just its file name: two capabilities in
+/// different directories must never be mistaken for each other.
+pub fn capability_file(reference: &str) -> String {
+    let name = if reference.ends_with(".json") {
+        reference.to_string()
+    } else {
+        format!("{reference}.json")
+    };
+    if name.contains('/') {
+        name
+    } else {
+        format!("capabilities/{name}")
+    }
+}
+
+/// The key a reference is embedded under: [`capability_file`] without `.json`.
+/// The macro and the runtime both use this, so they agree by construction.
+pub fn capability_key(reference: &str) -> String {
+    let file = capability_file(reference);
+    match file.strip_suffix(".json") {
+        Some(key) => key.to_string(),
+        None => file,
+    }
+}
+
 /// A permission id. Grammar for 0.0.1: `allow-<command>`, `deny-<command>`, `core:default`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

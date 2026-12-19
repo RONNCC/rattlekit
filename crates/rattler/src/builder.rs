@@ -143,6 +143,14 @@ impl Builder {
         let asset_resolver = self
             .asset_resolver
             .unwrap_or(AssetResolver::Embedded(context.assets()));
+        // Lookup is a binary search: an unsorted table would silently 404.
+        if let AssetResolver::Embedded(entries) = &asset_resolver {
+            if !crate::assets::embedded_is_sorted(entries) {
+                return Err(Error::InvalidConfig(
+                    "embedded assets must be sorted by path (generate_context! sorts them)".into(),
+                ));
+            }
+        }
         // An explicit directory wins; otherwise use the capabilities
         // generate_context! embedded, falling back to disk for dev builds.
         let acl = match self.capabilities_dir {
