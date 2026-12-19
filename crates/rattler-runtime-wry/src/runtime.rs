@@ -1,10 +1,11 @@
 //! wry/tao runtime implementation.
 //!
 //! The tao event loop owns the main thread. Work that must touch a window or
-//! webview is either queued while the caller already runs on the main thread or
-//! posted through the event loop proxy and awaited on a oneshot response.
+//! webview is applied inline when the caller already runs on the main
+//! thread's loop, and posted through the event loop proxy otherwise.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -60,6 +61,10 @@ pub enum RuntimeCommand {
 pub enum RuntimeEvent {
     /// Work to apply on the main thread.
     Command(RuntimeCommand),
+    /// Wake the loop so it drains the pending queue. The loop idles in
+    /// `ControlFlow::Wait`, so queued work from the main thread would
+    /// otherwise sit until the next OS event.
+    Wake,
     /// The app asked the runtime to exit.
     Exit,
 }
@@ -91,16 +96,24 @@ struct Shared {
 }
 
 /// Main-thread-owned window and webview state. Neither tao's `Window` nor
-/// wry's `WebView` is `Sync`, so this can never live in a cross-thread map.
+/// wry's `WebView` is `Send`, so this can never live in a cross-thread map.
 #[derive(Default)]
 struct MainState {
     windows: HashMap<u32, WindowState>,
 }
 
 struct WindowState {
+    /// Config label of the window, used for window-scoped capability checks.
+    label: String,
     // Declared before the window so webviews drop first when the window closes.
     webviews: Vec<(u32, WebView)>,
     window: Window,
+}
+
+thread_local! {
+    /// The loop's [`MainState`], so a call made from the loop thread can apply
+    /// its work inline instead of queueing it.
+    static MAIN: RefCell<MainState> = RefCell::new(MainState::default());
 }
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
@@ -111,6 +124,25 @@ fn on_main_thread() -> bool {
     MAIN_THREAD
         .get()
         .is_none_or(|id| *id == std::thread::current().id())
+}
+
+/// How a call from this thread is delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// Apply now, before returning.
+    Inline,
+    /// Queue for the event loop.
+    Queued,
+}
+
+/// On the loop's thread work applies inline; elsewhere it is posted, which
+/// keeps the UI thread free of waiting on a webview.
+fn delivery(on_main_thread: bool) -> Delivery {
+    if on_main_thread {
+        Delivery::Inline
+    } else {
+        Delivery::Queued
+    }
 }
 
 fn lock_error() -> RuntimeError {
@@ -128,6 +160,18 @@ fn drain_queue(queue: &Mutex<Vec<Pending>>) -> Result<Vec<Pending>, RuntimeError
     ))
 }
 
+/// Run `f` against the loop's state. `None` when that state is borrowed
+/// already (a call re-entered from inside a drain): the caller then posts
+/// instead of panicking.
+fn with_main_state<R>(f: impl FnOnce(&mut MainState) -> R) -> Option<R> {
+    MAIN.try_with(|main| {
+        let mut state = main.try_borrow_mut().ok()?;
+        Some(f(&mut state))
+    })
+    .ok()
+    .flatten()
+}
+
 /// Backend shared by every handle of one runtime.
 struct WryBackend {
     shared: Arc<Shared>,
@@ -141,21 +185,42 @@ impl WryBackend {
             .map_err(|_| RuntimeError::Closed)
     }
 
+    /// Queues work from the loop's thread and wakes the loop to drain it.
+    fn queue(&self, item: Pending) -> Result<(), RuntimeError> {
+        enqueue(&self.shared.pending, item)?;
+        self.shared
+            .proxy
+            .send_event(RuntimeEvent::Wake)
+            .map_err(|_| RuntimeError::Closed)
+    }
+
     fn evaluate(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError> {
-        if on_main_thread() {
+        if delivery(on_main_thread()) == Delivery::Inline {
+            // Already on the loop's thread: run the script now instead of
+            // queueing it behind the next event.
+            if let Some(result) =
+                with_main_state(|state| evaluate_script(webview.0, js, state))
+            {
+                return result;
+            }
+            // State busy (re-entered from a drain): wake the loop to apply it.
             enqueue(
                 &self.shared.pending,
                 Pending::EvaluateScript {
                     webview: webview.0,
                     js: js.to_string(),
                 },
-            )
-        } else {
-            self.send(RuntimeCommand::EvaluateScript {
-                webview: webview.0,
-                js: js.to_string(),
-            })
+            )?;
+            return self
+                .shared
+                .proxy
+                .send_event(RuntimeEvent::Wake)
+                .map_err(|_| RuntimeError::Closed);
         }
+        self.send(RuntimeCommand::EvaluateScript {
+            webview: webview.0,
+            js: js.to_string(),
+        })
     }
 }
 
@@ -163,7 +228,7 @@ impl RuntimeBackend for WryBackend {
     fn create_window(&self, attrs: WindowAttributes) -> Result<WindowId, RuntimeError> {
         let id = self.shared.next_window.fetch_add(1, Ordering::Relaxed);
         if on_main_thread() {
-            enqueue(&self.shared.pending, Pending::CreateWindow { id, attrs })?;
+            self.queue(Pending::CreateWindow { id, attrs })?;
             return Ok(WindowId(id));
         }
         let (reply, answer) = mpsc::channel();
@@ -179,14 +244,11 @@ impl RuntimeBackend for WryBackend {
     ) -> Result<WebviewId, RuntimeError> {
         let id = self.shared.next_webview.fetch_add(1, Ordering::Relaxed);
         if on_main_thread() {
-            enqueue(
-                &self.shared.pending,
-                Pending::CreateWebview {
-                    id,
-                    window: window.0,
-                    attrs,
-                },
-            )?;
+            self.queue(Pending::CreateWebview {
+                id,
+                window: window.0,
+                attrs,
+            })?;
             return Ok(WebviewId(id));
         }
         let (reply, answer) = mpsc::channel();
@@ -202,7 +264,7 @@ impl RuntimeBackend for WryBackend {
 
     fn run_on_main_thread(&self, f: Box<dyn FnOnce() + Send>) -> Result<(), RuntimeError> {
         if on_main_thread() {
-            enqueue(&self.shared.pending, Pending::Task(f))
+            self.queue(Pending::Task(f))
         } else {
             self.send(RuntimeCommand::Task(f))
         }
@@ -216,8 +278,11 @@ impl RuntimeBackend for WryBackend {
         let proxy = self.shared.proxy.clone();
         EventProxy::new(move |event: rattler_runtime::RuntimeEvent| {
             if matches!(event, rattler_runtime::RuntimeEvent::Exit) {
-                let _ = proxy.send_event(RuntimeEvent::Exit);
+                proxy
+                    .send_event(RuntimeEvent::Exit)
+                    .map_err(|_| RuntimeError::Closed)?;
             }
+            Ok(())
         })
     }
 }
@@ -291,7 +356,10 @@ impl Runtime for WryRuntime {
         self.handle.clone()
     }
 
-    fn run(self, callback: impl FnOnce(&RuntimeHandle) + 'static) -> Result<(), RuntimeError> {
+    fn run(
+        self,
+        callback: impl FnOnce(&RuntimeHandle) -> Result<(), RuntimeError> + 'static,
+    ) -> Result<(), RuntimeError> {
         let _ = MAIN_THREAD.set(std::thread::current().id());
         let WryRuntime {
             event_loop,
@@ -299,32 +367,49 @@ impl Runtime for WryRuntime {
             handle,
             ..
         } = self;
-        let mut state = MainState::default();
+        let proxy = shared.proxy.clone();
 
-        callback(&handle);
-        drain_pending(&shared, &event_loop, &mut state);
+        callback(&handle)?;
+        MAIN.with(|main| drain_pending(&shared, &proxy, &event_loop, &mut main.borrow_mut()))?;
+        if MAIN.with(|main| main.borrow().windows.is_empty()) {
+            // Nothing to show: running the loop would idle forever.
+            return Err(RuntimeError::Window("no window was created".into()));
+        }
 
+        // tao's `run` never returns: the loop exits the process. Window and
+        // webview failures after this point post `Exit` through the proxy.
         event_loop.run(move |event, target, control_flow| {
-            drain_pending(&shared, target, &mut state);
+            let mut exit = MAIN
+                .with(|main| {
+                    drain_pending(&shared, &proxy, target, &mut main.borrow_mut())
+                })
+                .inspect_err(|error| eprintln!("rattler: {error}"))
+                .is_err();
             match event {
                 Event::NewEvents(_) => *control_flow = ControlFlow::Wait,
+                Event::UserEvent(RuntimeEvent::Wake) => {}
                 Event::UserEvent(RuntimeEvent::Exit) => *control_flow = ControlFlow::Exit,
                 Event::UserEvent(RuntimeEvent::Command(command)) => {
-                    apply_command(command, target, &mut state)
+                    apply_command(command, target)
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
                     window_id,
                     ..
                 } => {
-                    state
-                        .windows
-                        .retain(|_, entry| entry.window.id() != window_id);
-                    if exits_after_close(state.windows.len()) {
-                        *control_flow = ControlFlow::Exit;
-                    }
+                    let remaining = MAIN.with(|main| {
+                        let mut state = main.borrow_mut();
+                        state
+                            .windows
+                            .retain(|_, entry| entry.window.id() != window_id);
+                        state.windows.len()
+                    });
+                    exit |= exits_after_close(remaining);
                 }
                 _ => {}
+            }
+            if exit {
+                *control_flow = ControlFlow::Exit;
             }
         })
     }
@@ -335,51 +420,58 @@ fn exits_after_close(remaining: usize) -> bool {
     remaining == 0
 }
 
+/// Applies every queued item. A failed window or webview creation is fatal for
+/// the app (nothing can be shown), so it is reported and the loop is asked to
+/// exit instead of idling forever.
 fn drain_pending(
     shared: &Shared,
+    proxy: &EventLoopProxy<RuntimeEvent>,
     target: &EventLoopWindowTarget<RuntimeEvent>,
     state: &mut MainState,
-) {
+) -> Result<(), RuntimeError> {
+    let mut failure = None;
     loop {
         let Ok(items) = drain_queue(&shared.pending) else {
-            return;
+            return Err(lock_error());
         };
         if items.is_empty() {
-            return;
+            break;
         }
         for item in items {
-            apply_pending(item, target, state);
+            if let Err(error) = apply_pending(item, target, state) {
+                failure.get_or_insert(error);
+            }
         }
     }
+    if let Some(error) = failure {
+        let _ = proxy.send_event(RuntimeEvent::Exit);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn apply_pending(
     item: Pending,
     target: &EventLoopWindowTarget<RuntimeEvent>,
     state: &mut MainState,
-) {
+) -> Result<(), RuntimeError> {
     match item {
-        Pending::CreateWindow { id, attrs } => {
-            let _ = create_window(id, attrs, target, state);
+        Pending::CreateWindow { id, attrs } => create_window(id, attrs, target, state),
+        Pending::CreateWebview { id, window, attrs } => create_webview(id, window, attrs, state),
+        Pending::EvaluateScript { webview, js } => evaluate_script(webview, &js, state),
+        Pending::Task(task) => {
+            task();
+            Ok(())
         }
-        Pending::CreateWebview { id, window, attrs } => {
-            let _ = create_webview(id, window, attrs, state);
-        }
-        Pending::EvaluateScript { webview, js } => {
-            let _ = evaluate_script(webview, &js, state);
-        }
-        Pending::Task(task) => task(),
     }
 }
 
-fn apply_command(
-    command: RuntimeCommand,
-    target: &EventLoopWindowTarget<RuntimeEvent>,
-    state: &mut MainState,
-) {
+fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<RuntimeEvent>) {
     match command {
         RuntimeCommand::CreateWindow { id, attrs, reply } => {
-            let _ = reply.send(create_window(id, attrs, target, state));
+            let result = MAIN
+                .with(|main| create_window(id, attrs, target, &mut main.borrow_mut()));
+            let _ = reply.send(result);
         }
         RuntimeCommand::CreateWebview {
             id,
@@ -387,10 +479,15 @@ fn apply_command(
             attrs,
             reply,
         } => {
-            let _ = reply.send(create_webview(id, window, attrs, state));
+            let result = MAIN
+                .with(|main| create_webview(id, window, attrs, &mut main.borrow_mut()));
+            let _ = reply.send(result);
         }
         RuntimeCommand::EvaluateScript { webview, js } => {
-            let _ = evaluate_script(webview, &js, state);
+            let result = MAIN.with(|main| evaluate_script(webview, &js, &main.borrow()));
+            if let Err(error) = result {
+                eprintln!("rattler: {error}");
+            }
         }
         RuntimeCommand::Task(task) => task(),
     }
@@ -403,7 +500,7 @@ fn create_window(
     state: &mut MainState,
 ) -> Result<(), RuntimeError> {
     let mut builder = WindowBuilder::new()
-        .with_title(attrs.title)
+        .with_title(attrs.title.clone())
         .with_inner_size(LogicalSize::new(attrs.width, attrs.height))
         .with_resizable(attrs.resizable);
     if let (Some(min_width), Some(min_height)) = (attrs.min_width, attrs.min_height) {
@@ -415,6 +512,7 @@ fn create_window(
     state.windows.insert(
         id,
         WindowState {
+            label: attrs.label,
             webviews: Vec::new(),
             window,
         },
@@ -429,6 +527,7 @@ fn create_webview(
     state: &mut MainState,
 ) -> Result<(), RuntimeError> {
     let WindowState {
+        label,
         window: tao_window,
         webviews,
     } = state
@@ -447,11 +546,9 @@ fn create_webview(
         builder = builder.with_initialization_script(script);
     }
     if let Some(handler) = ipc_handler {
+        let label = label.clone();
         builder = builder.with_ipc_handler(move |request: wry::http::Request<String>| {
-            handler(IpcMessage {
-                uri: request.uri().to_string(),
-                body: request.body().clone(),
-            });
+            handler(ipc_message(&label, &request));
         });
     }
     for protocol in custom_protocols {
@@ -477,6 +574,15 @@ fn create_webview(
     let webview = build_webview(builder, tao_window)?;
     webviews.push((id, webview));
     Ok(())
+}
+
+/// The IPC message for a request posted by the webview of `window`.
+fn ipc_message(window: &str, request: &wry::http::Request<String>) -> IpcMessage {
+    IpcMessage {
+        window: window.to_string(),
+        uri: request.uri().to_string(),
+        body: request.body().clone(),
+    }
 }
 
 fn build_webview<'a>(
@@ -548,6 +654,24 @@ mod tests {
         ));
         assert!(drained.next().is_none());
         assert!(drain_queue(&queue).expect("drain").is_empty());
+    }
+
+    #[test]
+    fn main_thread_evaluates_inline_other_threads_post() {
+        assert_eq!(delivery(true), Delivery::Inline);
+        assert_eq!(delivery(false), Delivery::Queued);
+    }
+
+    #[test]
+    fn ipc_message_carries_the_window_label() {
+        let request = wry::http::Request::builder()
+            .uri("ipc://localhost")
+            .body("<json>".to_string())
+            .unwrap();
+        let message = ipc_message("settings", &request);
+        assert_eq!(message.window, "settings");
+        assert_eq!(message.body, "<json>");
+        assert_eq!(message.uri, "ipc://localhost/");
     }
 
     #[test]

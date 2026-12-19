@@ -52,18 +52,8 @@ impl Event {
     }
 }
 
-/// Evaluates JavaScript in the webview. Implemented by the runtime; mocked in tests.
-pub trait EventSink {
-    fn evaluate(&self, js: &str) -> Result<(), Error>;
-}
-
-/// Emit an event to the frontend.
-pub fn emit(sink: &impl EventSink, event: &Event) -> Result<(), Error> {
-    sink.evaluate(&event.to_js())
-}
-
-/// Where [`emit_to_frontend`] delivers events. Installed by the app runtime.
-type Emitter = Box<dyn Fn(&Event) + Send + Sync>;
+/// Delivers an event to the webview. Installed by the app runtime.
+type Emitter = Box<dyn Fn(&Event) -> Result<(), Error> + Send + Sync>;
 
 static EMITTER: OnceLock<Emitter> = OnceLock::new();
 
@@ -75,17 +65,14 @@ pub fn set_emitter(emitter: Emitter) {
 /// Emits an event to the frontend from anywhere in the app: a command
 /// handler, a background thread, or the Rattle backend.
 ///
-/// Returns an error when no window is connected yet.
+/// Returns an error when no webview is connected yet.
 pub fn emit_to_frontend(name: impl Into<String>, payload: Value) -> Result<(), Error> {
     deliver(EMITTER.get(), &Event::new(name, payload))
 }
 
 fn deliver(emitter: Option<&Emitter>, event: &Event) -> Result<(), Error> {
     match emitter {
-        Some(emitter) => {
-            emitter(event);
-            Ok(())
-        }
+        Some(emitter) => emitter(event),
         None => Err(Error::Ipc("no frontend connected".into())),
     }
 }
@@ -94,29 +81,27 @@ fn deliver(emitter: Option<&Emitter>, event: &Event) -> Result<(), Error> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::cell::RefCell;
-
-    #[derive(Default)]
-    struct Capture(RefCell<Vec<String>>);
-
-    impl EventSink for Capture {
-        fn evaluate(&self, js: &str) -> Result<(), Error> {
-            self.0.borrow_mut().push(js.to_string());
-            Ok(())
-        }
-    }
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn delivers_to_emitter_or_errors() {
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = std::sync::Arc::clone(&seen);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
         let emitter: Emitter = Box::new(move |event: &Event| {
             sink.lock().unwrap().push(event.to_js());
+            Ok(())
         });
         let event = Event::new("tick", json!({"n": 1}));
         deliver(Some(&emitter), &event).unwrap();
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert!(deliver(None, &event).is_err());
+    }
+
+    #[test]
+    fn emitter_error_is_returned() {
+        let emitter: Emitter = Box::new(|_: &Event| Err(Error::Ipc("webview gone".into())));
+        let error = deliver(Some(&emitter), &Event::new("x", Value::Null)).unwrap_err();
+        assert!(error.to_string().contains("webview gone"), "{error}");
     }
 
     #[test]
@@ -134,16 +119,6 @@ mod tests {
         assert_eq!(
             event.to_js(),
             r#"window.__RATTLER__.emit("say \"hi\"", null)"#
-        );
-    }
-
-    #[test]
-    fn emit_calls_sink() {
-        let sink = Capture::default();
-        emit(&sink, &Event::new("ping", json!(1))).unwrap();
-        assert_eq!(
-            sink.0.borrow().as_slice(),
-            [r#"window.__RATTLER__.emit("ping", 1)"#]
         );
     }
 }

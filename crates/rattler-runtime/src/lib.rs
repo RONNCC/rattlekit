@@ -154,6 +154,9 @@ impl fmt::Debug for CustomProtocol {
 /// A message posted from webview JavaScript through the IPC bridge.
 #[derive(Clone, Debug)]
 pub struct IpcMessage {
+    /// Label of the window whose webview posted the message, for
+    /// window-scoped capability checks.
+    pub window: String,
     /// URI of the page that posted the message.
     pub uri: String,
     /// Raw message body, normally a JSON envelope.
@@ -197,21 +200,23 @@ pub enum RuntimeEvent {
 /// A `Send + Sync` channel for sending [`RuntimeEvent`]s to the runtime.
 #[derive(Clone)]
 pub struct EventProxy {
-    handler: Arc<dyn Fn(RuntimeEvent) + Send + Sync>,
+    handler: Arc<dyn Fn(RuntimeEvent) -> Result<(), RuntimeError> + Send + Sync>,
 }
 
 impl EventProxy {
     /// Creates a proxy that forwards events to `handler`.
-    pub fn new(handler: impl Fn(RuntimeEvent) + Send + Sync + 'static) -> Self {
+    pub fn new(
+        handler: impl Fn(RuntimeEvent) -> Result<(), RuntimeError> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             handler: Arc::new(handler),
         }
     }
 
-    /// Sends an event to the runtime.
+    /// Sends an event to the runtime. Returns [`RuntimeError::Closed`] once
+    /// the runtime has shut down.
     pub fn send(&self, event: RuntimeEvent) -> Result<(), RuntimeError> {
-        (self.handler)(event);
-        Ok(())
+        (self.handler)(event)
     }
 }
 
@@ -294,7 +299,12 @@ pub trait Runtime: Sized {
     /// Returns a handle to the runtime.
     fn handle(&self) -> RuntimeHandle;
     /// Runs the event loop, calling `callback` once the runtime is ready.
-    fn run(self, callback: impl FnOnce(&RuntimeHandle) + 'static) -> Result<(), RuntimeError>;
+    /// A callback error aborts before the loop starts, so the runtime is
+    /// never entered with nothing to show.
+    fn run(
+        self,
+        callback: impl FnOnce(&RuntimeHandle) -> Result<(), RuntimeError> + 'static,
+    ) -> Result<(), RuntimeError>;
 }
 
 #[cfg(test)]
@@ -306,5 +316,17 @@ mod tests {
     #[test]
     fn event_proxy_is_send_sync() {
         assert_send_sync::<EventProxy>();
+    }
+
+    #[test]
+    fn event_proxy_propagates_the_handler_result() {
+        let open = EventProxy::new(|_| Ok(()));
+        assert!(open.send(RuntimeEvent::Exit).is_ok());
+
+        let closed = EventProxy::new(|_| Err(RuntimeError::Closed));
+        assert!(matches!(
+            closed.send(RuntimeEvent::Exit),
+            Err(RuntimeError::Closed)
+        ));
     }
 }

@@ -8,6 +8,6 @@
     "allow-greet",
     "allow-system_info",
     "allow-uptime",
-    "core:event:default"
+    "core:default"
   ]
 }

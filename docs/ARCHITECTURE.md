@@ -21,24 +21,32 @@ Dependency direction, top depends on bottom:
 | Crate | Responsibility |
 |-------|----------------|
 | `rattler-config` | Parse `rattler.json` (strict JSON, `$schema` allowed, unknown fields denied), capability files, resolve permissions into an allowlist |
-| `rattler-runtime` | Runtime-neutral traits only: `Runtime`, `RuntimeHandle`, `WindowDispatch`, `WebviewDispatch`, plus window/webview attributes (label, title, width, height, url). No wry. |
-| `rattler-runtime-wry` | The tao/wry implementation. Entry `WryRuntime::run(app: Runner)`, where `Runner` is an `FnOnce(&RuntimeHandle)` the app uses to build windows. |
+| `rattler-runtime` | Runtime-neutral traits only: `Runtime` (entry point: `new`, `handle`, `run`), `RuntimeBackend` (window/webview creation, `run_on_main_thread`, `evaluate_script`, `event_proxy`), `RuntimeHandle`, plus `WindowId`/`WebviewId` and window/webview attributes (label, title, width, height, url). No wry. |
+| `rattler-runtime-wry` | The tao/wry implementation: `WryRuntime` implements `Runtime`, and `WryRuntimeHandle` adds wry-specific operations. `WryRuntime::new().run(|handle: &RuntimeHandle| { ... })` builds windows in the callback. |
 | `rattler` | App runtime: `Builder` (invoke_handler, assets), `App`, `Manager` (state), `ipc`, `acl`, `event`, `abi`, `assets`, `error` |
 | `rattler-macros` | `generate_context!` (reads config at compile time via `RATTLER_CONFIG` or `rattler.json` in `CARGO_MANIFEST_DIR`, embeds assets) and `generate_handler!` (dispatch closure over a command name) |
-| `rattler-build` | `build()` for build.rs: `cargo:rerun-if-changed` for config, capabilities and the ui dir; `cfg` aliases |
+| `rattler-build` | `build()` for build.rs: `cargo:rerun-if-changed` for config, capabilities and the ui dir, and `cargo:identifier` / `cargo:product-name` metadata |
 | `rattler-cli` | `rattler init [path]`, `dev`, `build`, `doctor`; shells out to `cargo` and `rattle` |
 
 ## Request lifecycle
 
 A frontend call travels one way, and the reply comes back the same path:
 
-1. **ipc** (JS). The injected bridge exposes `window.rattler.invoke(command, payload)`, which posts `{id, command, payload}` as one JSON envelope with `window.ipc.postMessage`.
+1. **ipc** (JS). The injected bridge (`assets/bridge.js`) exposes `window.rattler.invoke(command, payload)`, which posts `{id, command, payload}` as one JSON envelope with `window.ipc.postMessage`.
 2. **ipc** (host). The host parses the envelope and looks up the command.
 3. **acl**. The allowlist is checked. A command that is not allowed is rejected with a generic error; `deny-` entries win over `allow-`.
-4. **backend**. The host calls `rattler_dispatch` in the Rattle backend over the C ABI (two-phase buffer, see [ABI.md](ABI.md)). The backend runs the handler and returns JSON.
+4. **backend**. The host calls `rattler_dispatch` in the Rattle backend over the C ABI (two-phase buffer, see [ABI.md](ABI.md)). The backend runs the handler and returns JSON. Backend calls are real only on Linux with the `backend` feature; elsewhere they return an unsupported error.
 5. **response**. The host calls `window.__RATTLER__.resolve(id, ok, payload)` in the webview.
 
-Events skip the request path: the backend or host calls the host `emit` callback, and the host forwards it as `window.__RATTLER__.emit(event, payload)`.
+Events skip the request path: the host's `emit` callback forwards through `event::emit_to_frontend`, which delivers to the webview as `window.__RATTLER__.emit(event, payload)`.
+
+## Design invariants
+
+- The webview is the OS one (WKWebView, WebKitGTK, WebView2); Rattler never bundles a browser.
+- Assets are embedded at compile time (`generate_context!` emits `include_bytes!`) and served over `rattler://`; an explicit `asset_resolver` can replace the embedded set.
+- The runtime layer is runtime-neutral traits (`Runtime`, `RuntimeBackend`), and wry is one implementation of them.
+- The ACL is default-deny: a command runs only with an allow match, and deny wins over allow.
+- The C ABI uses two-phase buffers: call with an empty output buffer to size, then call again with `out_cap >= *out_len`.
 
 ## Why the runtime layer is neutral
 

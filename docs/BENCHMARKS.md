@@ -43,6 +43,30 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 - **Build time is cold-start dominated.** Both Rust builds pull the same crate graph from a warm local
   registry, with no network download.
 
+## Hot-path micro-benchmarks
+
+`cargo bench -p rattler` runs `crates/rattler/benches/hot_paths.rs` (criterion). Host: macOS arm64 (Apple M3 Max), criterion release profile, 2026-12-18, sample 20, measurement 2 s. These measure the framework's per-request work, not the webview.
+
+| Path | Median |
+|---|---|
+| Embedded asset, `index.html` | 689 ns |
+| Embedded asset, 120 KB `main.js` | 2.06 µs |
+| Embedded asset, 2 MB `app.wasm` | 123 µs |
+| SPA fallback (extensionless miss) | 745 ns |
+| 404 | 399 ns |
+| Dev-dir miss (canonicalized root) | 6.88 µs |
+| IPC echo, small payload | 1.40 µs |
+| IPC echo, 500-item payload | 257 µs |
+| IPC malformed message | 477 ns |
+| ACL resolve miss (no rules) | 3.46 ns |
+
+Reading:
+
+- The 2 MB asset cost is dominated by one body copy (`to_vec`, tracked as a `shortcut:` in `assets.rs`): a borrowed body would remove almost all of it.
+- A dev-dir miss costs 10x an embedded miss because it still touches the filesystem; embedded misses are pure in-memory comparisons.
+- IPC cost scales with payload size (JSON parse + re-serialize), not with message count: a small message is ~1.4 µs, so a 60 fps UI exchanging hundreds of messages per second spends well under a millisecond per frame in the host.
+- ACL resolution is a few hash-set probes: nanoseconds, so enforcing it on every invoke is free.
+
 ## Takeaways
 
 - Size: RattleKit's 2.2 MB binary is about a third of Tauri's 6.3 MB (both arm64, both embedding the UI) and about 1/130 of Electron's 289 MB package.

@@ -8,6 +8,6 @@
     "allow-chat-history",
     "allow-chat-send",
     "allow-chat-delete",
-    "core:event:default"
+    "core:default"
   ]
 }

@@ -1,13 +1,16 @@
 //! Application lifecycle and handle.
 
+use std::collections::HashMap;
 #[cfg(feature = "wry")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rattler_config::config::Config;
 
+use rattler_runtime::WebviewId;
+
+use crate::acl::Acl;
 use crate::assets::{self, AssetResolver};
 use crate::error::Error;
-use crate::event;
 use crate::ipc::{self, CommandHandler};
 use crate::manager::Manager;
 
@@ -17,11 +20,16 @@ use crate::manager::Manager;
 pub struct Context {
     config: Config,
     assets: &'static [(&'static str, &'static [u8])],
+    config_path: Option<std::path::PathBuf>,
 }
 
 impl Context {
     pub fn new(config: Config, assets: &'static [(&'static str, &'static [u8])]) -> Self {
-        Self { config, assets }
+        Self {
+            config,
+            assets,
+            config_path: None,
+        }
     }
 
     /// Parses a `rattler.json` document produced by `generate_context!`.
@@ -33,7 +41,9 @@ impl Context {
     pub fn from_json(raw: &str, assets: &'static [(&'static str, &'static [u8])]) -> Self {
         let config =
             serde_json::from_str(raw).expect("generate_context!: rattler.json is not valid");
-        Self::new(config, assets)
+        let mut context = Self::new(config, assets);
+        context.config_path = std::env::var_os("RATTLER_CONFIG").map(std::path::PathBuf::from);
+        context
     }
 
     pub fn config(&self) -> &Config {
@@ -43,14 +53,22 @@ impl Context {
     pub fn assets(&self) -> &'static [(&'static str, &'static [u8])] {
         self.assets
     }
+
+    /// Where the config was loaded from, when known (`RATTLER_CONFIG`).
+    /// Capability files resolve relative to its directory.
+    pub fn config_path(&self) -> Option<&std::path::Path> {
+        self.config_path.as_deref()
+    }
 }
 
-/// A built application: configuration, assets, command handler and state.
+/// A built application: configuration, assets, command handler, allowlist
+/// and shared state.
 pub struct App {
     config: Config,
-    invoke_handler: Box<dyn CommandHandler + Send + Sync>,
+    invoke_handler: Arc<dyn CommandHandler + Send + Sync>,
     asset_resolver: AssetResolver,
-    manager: Manager,
+    manager: Arc<Manager>,
+    acl: Acl,
 }
 
 impl App {
@@ -58,13 +76,18 @@ impl App {
         context: Context,
         invoke_handler: Box<dyn CommandHandler + Send + Sync>,
         asset_resolver: AssetResolver,
+        acl: Acl,
+        manager: Manager,
     ) -> Self {
-        let Context { config, assets: _ } = context;
+        let Context {
+            config, assets: _, ..
+        } = context;
         Self {
             config,
-            invoke_handler,
+            invoke_handler: Arc::from(invoke_handler),
             asset_resolver,
-            manager: Manager::new(),
+            manager: Arc::new(manager),
+            acl,
         }
     }
 
@@ -72,8 +95,15 @@ impl App {
         &self.config
     }
 
-    pub fn manager(&self) -> &Manager {
+    /// Shared state for commands, as registered with
+    /// [`Builder::manage`](crate::Builder::manage).
+    pub fn manager(&self) -> &Arc<Manager> {
         &self.manager
+    }
+
+    /// The resolved allowlist: default-deny, deny wins over allow.
+    pub fn acl(&self) -> &Acl {
+        &self.acl
     }
 
     /// The command handler the IPC layer dispatches to.
@@ -81,7 +111,7 @@ impl App {
         &*self.invoke_handler
     }
 
-    /// Opens the main window and runs the event loop until exit.
+    /// Opens every configured window and runs the event loop until exit.
     pub fn run(self) -> Result<(), Error> {
         #[cfg(feature = "wry")]
         {
@@ -97,25 +127,37 @@ impl App {
     #[cfg(feature = "wry")]
     fn run_wry(self) -> Result<(), Error> {
         use rattler_runtime::{
-            AssetRequest as RuntimeRequest, CustomProtocol, IpcMessage, Runtime as _,
-            WebviewAttributes, WindowAttributes,
+            AssetRequest as RuntimeRequest, CustomProtocol, Runtime as _, WebviewAttributes,
+            WindowAttributes,
         };
-        use rattler_runtime_wry::runtime::WryRuntime;
+        use rattler_runtime_wry::WryRuntime;
 
         let App {
             config,
             invoke_handler,
             asset_resolver,
-            ..
+            // Commands reach the state through the handler, which captured it.
+            manager: _,
+            acl,
         } = self;
-        let window = config.default_window();
+        let windows = if config.app.windows.is_empty() {
+            vec![config.default_window()]
+        } else {
+            config.app.windows.clone()
+        };
         let config = Arc::new(config);
         let resolver = Arc::new(asset_resolver);
-        let handler: Arc<dyn CommandHandler + Send + Sync> = Arc::from(invoke_handler);
-        // Filled once the webview exists; the IPC handler delivers responses through it.
-        let target: Arc<
-            std::sync::Mutex<Option<(rattler_runtime::RuntimeHandle, rattler_runtime::WebviewId)>>,
-        > = Arc::new(std::sync::Mutex::new(None));
+        let acl = Arc::new(acl);
+        let handler = invoke_handler;
+
+        // Window label -> its webview, filled as the runtime creates them.
+        // IPC responses go to the webview of the window that sent the
+        // message; events go to every window (EventTarget has only `Any`).
+        let webviews: Arc<Mutex<HashMap<String, WebviewId>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
+        let runtime = WryRuntime::new();
+        let wry = runtime.wry_handle();
 
         let assets_config = Arc::clone(&config);
         let assets_resolver = Arc::clone(&resolver);
@@ -127,76 +169,100 @@ impl App {
         };
 
         {
-            // Events emitted by commands or the backend evaluate in the webview.
-            let target = Arc::clone(&target);
-            event::set_emitter(Box::new(move |event: &event::Event| {
-                let target = target.lock().expect("ipc target lock");
-                if let Some((handle, webview)) = target.as_ref() {
-                    if let Err(error) = handle.evaluate_script(*webview, &event.to_js()) {
-                        eprintln!("rattler: failed to deliver event: {error}");
+            // Events evaluate in the webview of every open window.
+            let wry = wry.clone();
+            let webviews = Arc::clone(&webviews);
+            crate::event::set_emitter(Box::new(move |event: &crate::event::Event| {
+                let ids = webview_ids(&webviews.lock().expect("webview map lock"));
+                if ids.is_empty() {
+                    return Err(Error::Ipc("no frontend connected".into()));
+                }
+                let script = event.to_js();
+                let mut result = Ok(());
+                for webview in ids {
+                    let delivered = wry
+                        .evaluate_script(webview, &script)
+                        .map_err(Error::from_runtime);
+                    if result.is_ok() {
+                        result = delivered;
                     }
                 }
+                result
             }));
         }
 
-        let ipc_handler = {
-            let handler = Arc::clone(&handler);
-            let target = Arc::clone(&target);
-            Box::new(move |message: IpcMessage| {
-                let Some(invoke) = ipc::parse_invoke(&message.body) else {
-                    eprintln!("rattler: dropping malformed IPC message");
-                    return;
-                };
-                let id = invoke.id();
-                let response = ipc::format_response(id, &handler.handle(invoke));
-                let target = target.lock().expect("ipc target lock");
-                match target.as_ref() {
-                    Some((handle, webview)) => {
-                        if let Err(error) = handle.evaluate_script(*webview, &response) {
+        let pool = ipc::WorkerPool::new(ipc::WORKERS, {
+            let wry = wry.clone();
+            let webviews = Arc::clone(&webviews);
+            move |window: String, script: String| {
+                // Runs on a worker: post the script to the UI thread.
+                let webview = webview_for(&webviews.lock().expect("webview map lock"), &window);
+                match webview {
+                    Some(webview) => {
+                        if let Err(error) = wry.evaluate_script(webview, &script) {
                             eprintln!("rattler: failed to deliver ipc response: {error}");
                         }
                     }
-                    None => eprintln!("rattler: webview not ready, ipc response dropped"),
+                    None => eprintln!("rattler: no webview for window {window:?}, ipc response dropped"),
+                }
+            }
+        });
+
+        let ipc_handler = {
+            let handler: Arc<dyn CommandHandler + Send + Sync> = handler;
+            let acl = Arc::clone(&acl);
+            let pool = pool
+                .submit_handle()
+                .expect("worker pool lives for the app's lifetime");
+            Box::new(move |message: rattler_runtime::IpcMessage| {
+                if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
+                    eprintln!("rattler: worker pool closed, ipc message dropped");
                 }
             })
         };
 
-        let webview = WebviewAttributes {
+        // Every window gets the same bridge, IPC handler and protocol.
+        let webview_attrs = move || WebviewAttributes {
             url: "rattler://localhost/".into(),
             initialization_script: vec![assets::BRIDGE_JS.into()],
-            ipc_handler: Some(ipc_handler),
-            custom_protocols: vec![protocol],
+            ipc_handler: Some(ipc_handler.clone()),
+            custom_protocols: vec![protocol.clone()],
         };
 
-        let target_for_run = Arc::clone(&target);
-        WryRuntime::new()
+        let webviews_for_run = Arc::clone(&webviews);
+        runtime
             .run(move |handle| {
-                let opened = handle
-                    .create_window(
+                for window in &windows {
+                    let window_id = handle.create_window(
                         WindowAttributes::default()
                             .with_label(window.label.clone())
                             .with_title(window.title.clone())
                             .with_size(window.width, window.height)
                             .with_resizable(window.resizable)
                             .with_min_size(window.min_width, window.min_height),
-                    )
-                    .map_err(Error::from_runtime)
-                    .and_then(|id| {
-                        handle
-                            .create_webview(id, webview)
-                            .map(|webview| (id, webview))
-                            .map_err(Error::from_runtime)
-                    });
-                match opened {
-                    Ok((_, webview)) => {
-                        *target_for_run.lock().expect("ipc target lock") =
-                            Some((handle.clone(), webview));
-                    }
-                    Err(error) => eprintln!("rattler: {error}"),
+                    )?;
+                    let webview_id = handle.create_webview(window_id, webview_attrs())?;
+                    webviews_for_run
+                        .lock()
+                        .expect("webview map lock")
+                        .insert(window.label.clone(), webview_id);
                 }
+                Ok(())
             })
-            .map_err(Error::from_runtime)
+            .map_err(Error::from)
     }
+}
+
+/// Every registered webview, in label order.
+fn webview_ids(map: &HashMap<String, WebviewId>) -> Vec<WebviewId> {
+    let mut entries: Vec<_> = map.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries.into_iter().map(|(_, id)| *id).collect()
+}
+
+/// The webview of `window`, if that window is open.
+fn webview_for(map: &HashMap<String, WebviewId>, window: &str) -> Option<WebviewId> {
+    map.get(window).copied()
 }
 
 /// Serve one `rattler://` request through the asset resolver.
@@ -219,5 +285,26 @@ fn serve(
         status: response.status,
         headers: response.headers,
         body: response.body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webviews_are_tracked_per_window() {
+        let mut map = HashMap::new();
+        map.insert("main".to_string(), WebviewId(0));
+        map.insert("settings".to_string(), WebviewId(1));
+
+        // A message from window 2 resolves to window 2's webview.
+        assert_eq!(webview_for(&map, "settings"), Some(WebviewId(1)));
+        assert_eq!(webview_for(&map, "main"), Some(WebviewId(0)));
+        assert_eq!(webview_for(&map, "closed"), None);
+
+        // Events reach every open window, in a stable order.
+        assert_eq!(webview_ids(&map), vec![WebviewId(0), WebviewId(1)]);
+        assert!(webview_ids(&HashMap::new()).is_empty());
     }
 }

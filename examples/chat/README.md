@@ -17,7 +17,7 @@ short deterministic script, says so, and suggests RattleKit commands to try.
   ending with `chat:done`. The page listens with
   `window.rattler.listen(name, cb)` and appends the chunks.
 - **ACL.** Every command in `generate_handler!` is allow-listed in
-  `capabilities/default.json` (`allow-chat-new`, …, `core:event:default` for
+  `capabilities/default.json` (`allow-chat-new`, …, `core:default` for
   listen). Anything else is denied.
 - **State.** Conversations live in a `static Mutex<Chat>` inside the host:
   in memory only, gone when the app closes. The first conversation is seeded

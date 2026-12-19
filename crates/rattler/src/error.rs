@@ -9,6 +9,8 @@ pub enum Error {
     Config(#[from] ConfigError),
     #[error("runtime error: {0}")]
     Runtime(String),
+    #[error("runtime error: {0}")]
+    Platform(#[from] rattler_runtime::RuntimeError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("ipc error: {0}")]

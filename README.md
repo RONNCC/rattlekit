@@ -46,6 +46,22 @@ rattler dev
 
 `rattler doctor` checks the tools on your machine.
 
+## The request path
+
+```
+webview  --invoke-->  bridge.js  --ipc-->  host (ACL check)  --worker pool-->  your command
+   ^                                                                                  |
+   +--  resolve(id, ok, payload)  <-- evaluate_script  <--  per-window response routing
+```
+
+What that buys an app:
+
+- **Commands never run on the UI thread.** A slow command cannot freeze the window; the pool is plain threads, no async runtime.
+- **Default-deny capabilities.** A command runs only when a capability file allows it for that window label; deny wins. The same file can scope commands per window.
+- **Typed shared state.** `Builder::manage(T)` and `Manager::state::<T>()` share any `Send + Sync` value with commands instead of global statics.
+- **App errors reach the frontend intact.** `InvokeError::App { code, message, data }` rejects the invoke promise with a structured object, not a generic string.
+- **One envelope, both directions.** `{id, command, payload}` in, `resolve(id, ok, payload)` out; the bridge is ~40 lines of vanilla JS.
+
 ## Examples
 
 Real apps built on the 0.0.1 runtime, each with its own design system:
@@ -67,7 +83,7 @@ Real apps built on the 0.0.1 runtime, each with its own design system:
 
 | OS | Webview | 0.0.1 |
 |----|---------|-------|
-| macOS | WKWebView | supported |
+| macOS | WKWebView | supported (Rust host); Rattle backend linking is Linux-only for now |
 | Linux | WebKitGTK 4.1 | build-supported, GUI untested |
 | Windows | WebView2 | untested |
 

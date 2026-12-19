@@ -13,6 +13,7 @@ pub mod manager;
 pub use app::{App, Context};
 pub use builder::Builder;
 pub use error::Error;
+pub use ipc::{Invoke, InvokeError, InvokeResponse};
 pub use manager::Manager;
 pub use rattler_macros::{generate_context, generate_handler};
 

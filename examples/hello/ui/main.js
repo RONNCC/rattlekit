@@ -5,10 +5,12 @@ document.getElementById("greet").addEventListener("click", () => {
   window.rattler
     .invoke("greet", { name: "world" })
     .then((reply) => {
-      output.textContent = reply && reply.error ? `error: ${reply.error}` : reply.message;
+      output.textContent = reply.message;
     })
-    .catch((err) => {
-      output.textContent = `error: ${err}`;
+    .catch((error) => {
+      // The bridge rejects with the host's error payload:
+      // {error: message} or {error, code, data} for app errors.
+      output.textContent = `error: ${error.error || error}`;
     });
 });
 

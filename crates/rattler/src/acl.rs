@@ -154,6 +154,16 @@ mod tests {
     }
 
     #[test]
+    fn deny_wins_over_glob_allow() {
+        let a = acl(&[
+            cap(&["*"], &[allow("greet")]),
+            cap(&["set*"], &[deny("greet")]),
+        ]);
+        assert!(!a.resolve("settings", "greet"));
+        assert!(a.resolve("main", "greet"));
+    }
+
+    #[test]
     fn glob_window_match() {
         let a = acl(&[cap(&["*"], &[allow("greet")])]);
         assert!(a.resolve("settings", "greet"));

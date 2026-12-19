@@ -1,16 +1,29 @@
 use rattler::ipc::{Invoke, InvokeResponse};
+use rattler::Manager;
 
-fn greet(invoke: Invoke) -> InvokeResponse {
+/// App state, registered with `Builder::manage` and read inside `greet`.
+struct Greeting {
+    prefix: &'static str,
+}
+
+fn greet(invoke: Invoke, state: &Manager) -> InvokeResponse {
     let name = invoke
         .payload()
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("world");
-    Ok(serde_json::json!({ "message": format!("Hello, {name}!") }))
+    let greeting = state.state::<Greeting>();
+    Ok(serde_json::json!({ "message": format!("{}, {name}!", greeting.prefix) }))
 }
 
 fn main() -> rattler::Result<()> {
+    // One store, cloned into the handler so `greet` reads what `manage` inserted.
+    let state = Manager::new();
+    state.add_state(Greeting {
+        prefix: "Hello",
+    });
     rattler::Builder::new()
-        .invoke_handler(rattler::generate_handler![greet])
+        .manager(state.clone())
+        .invoke_handler(move |invoke: Invoke| greet(invoke, &state))
         .run(rattler::generate_context!())
 }

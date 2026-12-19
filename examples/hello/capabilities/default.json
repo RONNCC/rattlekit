@@ -2,5 +2,5 @@
   "identifier": "default",
   "description": "Permissions the hello example's main window needs.",
   "windows": ["main"],
-  "permissions": ["allow-greet", "core:event:default"]
+  "permissions": ["allow-greet", "core:default"]
 }

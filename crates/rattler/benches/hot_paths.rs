@@ -1,0 +1,104 @@
+//! Micro-benchmarks of the per-request hot paths: asset serving, IPC dispatch,
+//! and ACL resolution. Run with `cargo bench -p rattler`.
+
+use std::hint::black_box;
+use std::time::Duration;
+
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
+use rattler::acl::Acl;
+use rattler::assets::{handle, AssetRequest, AssetResolver};
+use rattler::ipc::{handle_raw, CommandHandler, Invoke, InvokeError, InvokeResponse};
+use rattler_config::config::Config;
+
+/// A UI-sized embedded asset table: index.html plus a few larger files.
+fn embedded() -> &'static [(&'static str, &'static [u8])] {
+    // Leaked once per process so the resolver can borrow them as 'static.
+    let entries: Vec<(&'static str, &'static [u8])> = vec![
+        ("/index.html", b"<!doctype html><h1>bench</h1>".as_slice()),
+        ("/main.js", vec![b'x'; 120 * 1024].leak()),
+        ("/styles.css", vec![b'y'; 40 * 1024].leak()),
+        ("/app.wasm", vec![b'z'; 2 * 1024 * 1024].leak()),
+    ];
+    Box::leak(entries.into_boxed_slice())
+}
+
+fn config() -> Config {
+    serde_json::from_str(
+        r#"{
+          "identifier": "com.example.bench",
+          "version": "0.0.1",
+          "productName": "Bench",
+          "app": { "windows": [{ "label": "main", "title": "Bench" }] }
+        }"#,
+    )
+    .expect("bench config")
+}
+
+fn handler(invoke: Invoke) -> InvokeResponse {
+    match invoke.command() {
+        "echo" => Ok(invoke.payload().clone()),
+        _ => Err(InvokeError::CommandNotFound),
+    }
+}
+
+fn bench_assets(c: &mut Criterion) {
+    let assets = embedded();
+    let resolver = AssetResolver::Embedded(assets);
+    let config = config();
+    let mut group = c.benchmark_group("assets");
+    group.measurement_time(Duration::from_secs(2));
+
+    for (label, path) in [
+        ("index.html", "/"),
+        ("main.js 120K", "/main.js"),
+        ("app.wasm 2M", "/app.wasm"),
+        ("miss -> spa fallback", "/some/route"),
+        ("404", "/nope.txt"),
+    ] {
+        group.bench_function(label, |b| {
+            let request = AssetRequest::new("GET", "localhost", path);
+            b.iter(|| black_box(handle(black_box(&request), &resolver, &config)));
+        });
+    }
+
+    let dev = AssetResolver::DevDir(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    group.bench_function("devdir miss (canonicalize)", |b| {
+        let request = AssetRequest::new("GET", "localhost", "/no-such-file.txt");
+        b.iter(|| black_box(handle(black_box(&request), &dev, &config)));
+    });
+    group.finish();
+}
+
+fn bench_ipc(c: &mut Criterion) {
+    let mut group = c.benchmark_group("ipc");
+    group.measurement_time(Duration::from_secs(2));
+
+    let raw = r#"{"id":42,"command":"echo","payload":{"message":"hello","n":7,"tags":["a","b","c"]}}"#;
+    group.bench_function("handle_raw echo", |b| {
+        b.iter(|| black_box(handle_raw(&handler as &dyn CommandHandler, black_box(raw))));
+    });
+
+    let big = serde_json::json!({
+        "items": (0..500).map(|i| serde_json::json!({"id": i, "name": format!("item {i}")})).collect::<Vec<_>>()
+    });
+    let big_raw = serde_json::json!({"id": 7, "command": "echo", "payload": big}).to_string();
+    group.bench_function("handle_raw 500-item payload", |b| {
+        b.iter(|| black_box(handle_raw(&handler as &dyn CommandHandler, black_box(&big_raw))));
+    });
+
+    group.bench_function("parse malformed", |b| {
+        b.iter(|| black_box(handle_raw(&handler as &dyn CommandHandler, black_box("not json"))));
+    });
+    group.finish();
+}
+
+fn bench_acl(c: &mut Criterion) {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let acl = Acl::from_config(&config(), &dir).expect("acl");
+    c.bench_function("acl resolve miss", |b| {
+        b.iter(|| black_box(acl.resolve(black_box("main"), black_box("greet"))));
+    });
+}
+
+criterion_group!(benches, bench_assets, bench_ipc, bench_acl);
+criterion_main!(benches);

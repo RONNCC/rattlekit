@@ -30,17 +30,6 @@ pub struct Capability {
     pub permissions: Vec<Permission>,
 }
 
-impl Capability {
-    /// Whether `command` may run under this capability. Deny wins over allow.
-    pub fn allows(&self, command: &str) -> bool {
-        let denied = self
-            .permissions
-            .iter()
-            .any(|p| matches!(p, Permission::Deny(c) if c == command));
-        !denied && self.permissions.iter().any(|p| p.allows(command))
-    }
-}
-
 /// A permission id. Grammar for 0.0.1: `allow-<command>`, `deny-<command>`, `core:default`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -49,21 +38,6 @@ pub enum Permission {
     Deny(String),
     /// The framework's own commands.
     CoreDefault,
-}
-
-impl Permission {
-    /// Whether this permission alone allows `command`. Deny never allows.
-    pub fn allows(&self, command: &str) -> bool {
-        match self {
-            Self::Allow(c) => c == command,
-            Self::Deny(_) => false,
-            Self::CoreDefault => is_core_command(command),
-        }
-    }
-}
-
-fn is_core_command(command: &str) -> bool {
-    matches!(command, "listen" | "emit") || command.starts_with("core:")
 }
 
 impl fmt::Display for Permission {
@@ -137,36 +111,15 @@ mod tests {
     }
 
     #[test]
-    fn core_default_covers_framework_commands() {
-        assert!(Permission::CoreDefault.allows("listen"));
-        assert!(Permission::CoreDefault.allows("emit"));
-        assert!(!Permission::CoreDefault.allows("greet"));
-    }
-
-    #[test]
-    fn deny_wins_regardless_of_order() {
-        for perms in [
-            r#"["allow-greet", "deny-greet"]"#,
-            r#"["deny-greet", "allow-greet"]"#,
-        ] {
-            let cap: Capability = serde_json::from_str(&format!(
-                r#"{{"identifier": "default", "permissions": {perms}}}"#
-            ))
-            .unwrap();
-            assert!(!cap.allows("greet"));
-            assert!(!cap.allows("other"));
-        }
-    }
-
-    #[test]
-    fn allow_permits_only_its_command() {
-        let cap: Capability = serde_json::from_str(
-            r#"{"identifier": "default", "windows": ["main"], "permissions": ["allow-greet", "core:default"]}"#,
+    fn rejects_core_subpath_ids() {
+        let err = serde_json::from_str::<Capability>(
+            r#"{"identifier": "default", "permissions": ["core:event:default"]}"#,
         )
-        .unwrap();
-        assert!(cap.allows("greet"));
-        assert!(cap.allows("listen"));
-        assert!(!cap.allows("note-save"));
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("invalid permission") && err.to_string().contains("core:event:default"),
+            "{err}"
+        );
     }
 
     #[test]

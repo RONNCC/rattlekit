@@ -5,7 +5,9 @@
 //! path traversal is rejected before any lookup, and a file lookup can never
 //! leave the configured root.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use percent_encoding::percent_decode_str;
 
@@ -14,6 +16,10 @@ pub const BRIDGE_JS: &str = include_str!("../../../assets/bridge.js");
 
 /// Builtin strict CSP used when the app config sets no `csp`.
 pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost";
+
+/// Canonical root for `DevDir`, resolved once. The repo already assumes one
+/// app per process (see `event::EMITTER`), so a single cache is enough.
+static DEV_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Where assets come from: bytes embedded in the binary, or a directory on disk.
 #[derive(Debug, Clone)]
@@ -78,17 +84,20 @@ pub fn handle(
     config: &rattler_config::config::Config,
 ) -> AssetResponse {
     let head = request.method.eq_ignore_ascii_case("HEAD");
-    let mut response = serve(request, resolver, config);
+    let mut response = serve(request, resolver, config, !head);
     if head {
         response.body.clear();
     }
     response
 }
 
+/// `include_body` is false for HEAD: the lookup still resolves the path and
+/// the headers, but never reads or copies the file contents.
 fn serve(
     request: &AssetRequest,
     resolver: &AssetResolver,
     config: &rattler_config::config::Config,
+    include_body: bool,
 ) -> AssetResponse {
     if !request.method.eq_ignore_ascii_case("GET") && !request.method.eq_ignore_ascii_case("HEAD") {
         return AssetResponse::plain(405, "method not allowed");
@@ -102,10 +111,10 @@ fn serve(
 
     let embedded = matches!(resolver, AssetResolver::Embedded(_));
     // SPA fallback: an extensionless miss (a route, not a file) serves index.html.
-    let found = lookup(&rel, resolver).or_else(|| {
+    let found = lookup(&rel, resolver, include_body).or_else(|| {
         let last = rel.rsplit('/').next().unwrap_or("");
         (!last.contains('.'))
-            .then(|| lookup("index.html", resolver))
+            .then(|| lookup("index.html", resolver, include_body))
             .flatten()
     });
     let Some((path, body)) = found else {
@@ -113,19 +122,28 @@ fn serve(
     };
 
     let mime = mime_for(&path);
+    let html = is_html(&mime);
     let mut response = AssetResponse {
         status: 200,
         headers: vec![
-            ("Content-Type".into(), mime.clone()),
+            ("Content-Type".into(), mime.into_owned()),
             ("X-Content-Type-Options".into(), "nosniff".into()),
             (
                 "Cache-Control".into(),
-                if embedded { "no-cache" } else { "no-store" }.into(),
+                if embedded {
+                    // Embedded assets ship with the binary: they only change
+                    // when the app is rebuilt, so they can be cached forever.
+                    "public, max-age=31536000, immutable"
+                } else {
+                    // DevDir files change on disk: never cache them.
+                    "no-store"
+                }
+                .into(),
             ),
         ],
         body,
     };
-    if is_html(&mime) {
+    if html {
         let csp = config.app.security.csp.as_deref().unwrap_or(DEFAULT_CSP);
         response
             .headers
@@ -144,7 +162,10 @@ fn host_is_local(host: &str) -> bool {
         }
     });
     if cfg!(windows) {
-        host.eq_ignore_ascii_case("rattler.localhost")
+        // The app loads `rattler://localhost/` on every platform (app.rs),
+        // so accept the plain host on Windows too, next to the conventional
+        // `rattler.localhost`.
+        host.eq_ignore_ascii_case("rattler.localhost") || host.eq_ignore_ascii_case("localhost")
     } else {
         host.eq_ignore_ascii_case("localhost")
     }
@@ -153,6 +174,9 @@ fn host_is_local(host: &str) -> bool {
 /// Decode once and reject anything that could escape the asset root.
 /// Returns the path relative to the root, without a leading slash.
 fn sanitize_path(path: &str) -> Option<String> {
+    // Query string and fragment are not part of the asset path; strip them
+    // before decoding so `app.js?v=1` and `app.js#x` resolve to `app.js`.
+    let path = path.split(['?', '#']).next().unwrap_or(path);
     let decoded = percent_decode_str(path).decode_utf8().ok()?;
     let decoded = decoded.into_owned();
     if decoded.contains('\0') || decoded.contains('\\') {
@@ -174,55 +198,66 @@ fn sanitize_path(path: &str) -> Option<String> {
     Some(rel.to_string())
 }
 
-fn lookup(rel: &str, resolver: &AssetResolver) -> Option<(String, Vec<u8>)> {
+fn lookup(rel: &str, resolver: &AssetResolver, include_body: bool) -> Option<(String, Vec<u8>)> {
     match resolver {
-        AssetResolver::Embedded(entries) => {
-            let key = format!("/{rel}");
-            entries
-                .iter()
-                .find(|(path, _)| *path == key)
-                .map(|(path, data)| (path.to_string(), data.to_vec()))
-        }
+        AssetResolver::Embedded(entries) => entries
+            .iter()
+            .find(|(path, _)| path.strip_prefix('/') == Some(rel))
+            .map(|(path, data)| {
+                // shortcut: copies the whole asset per request; serve borrowed
+                // bytes (Cow/&'static [u8] body) once AssetResponse.body stops
+                // being Vec<u8>.
+                let body = if include_body { data.to_vec() } else { Vec::new() };
+                ((*path).to_string(), body)
+            }),
         AssetResolver::DevDir(root) => {
-            let canonical_root = root.canonicalize().ok()?;
+            let canonical_root = DEV_ROOT.get_or_init(|| root.canonicalize().ok()).as_ref()?;
             let file = root.join(rel).canonicalize().ok()?;
-            if !file.starts_with(&canonical_root) || !file.is_file() {
+            if !file.starts_with(canonical_root) || !file.is_file() {
                 return None;
             }
-            let body = std::fs::read(&file).ok()?;
+            let body = if include_body {
+                std::fs::read(&file).ok()?
+            } else {
+                Vec::new()
+            };
             Some((file.to_string_lossy().into_owned(), body))
         }
     }
 }
 
-fn mime_for(path: &str) -> String {
-    // One explicit map for the asset types an app ships, mime_guess for the
-    // rest (media, archives, other fonts...).
-    let ext = path
-        .rsplit_once('.')
-        .map_or("", |(_, ext)| ext)
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "html" | "htm" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "json" => "application/json",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "svg" => "image/svg+xml",
-        "ico" => "image/x-icon",
-        "wasm" => "application/wasm",
-        "txt" => "text/plain; charset=utf-8",
-        "woff2" => "font/woff2",
-        _ => "",
-    };
-    if mime.is_empty() {
-        mime_guess::from_ext(&ext)
-            .first_or_octet_stream()
-            .to_string()
-    } else {
-        mime.to_string()
+fn mime_for(path: &str) -> Cow<'static, str> {
+    // One explicit map for the asset types an app ships (a hit allocates
+    // nothing), mime_guess for the rest (media, archives, other fonts...).
+    const KNOWN: &[(&str, &str)] = &[
+        ("html", "text/html; charset=utf-8"),
+        ("htm", "text/html; charset=utf-8"),
+        ("js", "text/javascript; charset=utf-8"),
+        ("mjs", "text/javascript; charset=utf-8"),
+        ("css", "text/css; charset=utf-8"),
+        ("json", "application/json"),
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        ("svg", "image/svg+xml"),
+        ("ico", "image/x-icon"),
+        ("wasm", "application/wasm"),
+        ("txt", "text/plain; charset=utf-8"),
+        ("woff2", "font/woff2"),
+    ];
+    let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if let Some(mime) = KNOWN
+        .iter()
+        .find(|(known, _)| ext.eq_ignore_ascii_case(known))
+        .map(|(_, mime)| *mime)
+    {
+        return Cow::Borrowed(mime);
     }
+    Cow::Owned(
+        mime_guess::from_ext(&ext.to_ascii_lowercase())
+            .first_or_octet_stream()
+            .to_string(),
+    )
 }
 
 fn is_html(mime: &str) -> bool {
@@ -306,9 +341,21 @@ mod tests {
             header(&response, "Content-Type"),
             Some("text/javascript; charset=utf-8")
         );
-        assert_eq!(header(&response, "Cache-Control"), Some("no-cache"));
+        assert_eq!(
+            header(&response, "Cache-Control"),
+            Some("public, max-age=31536000, immutable")
+        );
         assert_eq!(header(&response, "X-Content-Type-Options"), Some("nosniff"));
         assert_eq!(header(&response, "Content-Security-Policy"), None);
+    }
+
+    #[test]
+    fn query_string_and_fragment_are_stripped() {
+        assert_eq!(get("/app.js?v=1").text(), "console.log(1)");
+        assert_eq!(get("/app.js#frag").text(), "console.log(1)");
+        assert_eq!(get("/app.js?v=1#frag").text(), "console.log(1)");
+        assert_eq!(get("/?v=1").text(), "<html>index</html>");
+        assert_eq!(get("/dashboard?v=1").text(), "<html>index</html>");
     }
 
     #[test]
@@ -367,6 +414,14 @@ mod tests {
             &config(None),
         );
         assert_eq!(response.status, 200);
+        assert_eq!(
+            header(&response, "Content-Type"),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert_eq!(
+            header(&response, "Cache-Control"),
+            Some("public, max-age=31536000, immutable")
+        );
         assert!(response.body.is_empty());
     }
 

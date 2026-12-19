@@ -1,20 +1,41 @@
-//! Drives the IPC parse -> dispatch -> format path through a built `App`,
-//! without a webview.
+//! Drives the IPC parse -> ACL -> dispatch -> format path through a built
+//! `App`, without a webview.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use rattler::app::Context;
-use rattler::ipc::{handle_raw, Invoke, InvokeError, InvokeResponse};
+use rattler::ipc::{dispatch, handle_raw, Invoke, InvokeError, InvokeResponse};
 use rattler::Builder;
 use rattler_config::config::Config;
 use serde_json::{json, Value};
 
 static ASSETS: &[(&str, &[u8])] = &[("/index.html", b"<html></html>")];
 
-fn context() -> Context {
-    let config: Config = serde_json::from_str(
-        r#"{"productName":"t","version":"0.0.1","identifier":"com.example.t"}"#,
+fn context(config: &str) -> Context {
+    let config: Config = serde_json::from_str(config).unwrap();
+    Context::new(config, ASSETS)
+}
+
+/// A capabilities directory holding `default.json` (referenced as
+/// `"default"`), which allows `echo` and `fail` in the `main` window.
+fn capabilities_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rattler-caps-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("default.json"),
+        r#"{"identifier":"default","windows":["main"],"permissions":["allow-echo","allow-fail","core:default"]}"#,
     )
     .unwrap();
-    Context::new(config, ASSETS)
+    dir
+}
+
+fn app_config(security: &str) -> String {
+    format!(
+        r#"{{"productName":"t","version":"0.0.1","identifier":"com.example.t","app":{{"security":{security}}}}}"#
+    )
 }
 
 fn handler(invoke: Invoke) -> InvokeResponse {
@@ -27,9 +48,13 @@ fn handler(invoke: Invoke) -> InvokeResponse {
 
 #[test]
 fn ipc_roundtrip_through_app() {
+    let caps = capabilities_dir("roundtrip");
     let app = Builder::new()
         .invoke_handler(handler)
-        .build(context())
+        .capabilities_dir(&caps)
+        .build(context(&app_config(
+            r#"{"capabilities":["default"]}"#,
+        )))
         .unwrap();
 
     let raw = r#"{"id":7,"command":"echo","payload":{"nested":[1,"two"]}}"#;
@@ -75,14 +100,92 @@ fn ipc_roundtrip_through_app() {
         handle_raw(app.invoke_handler(), r#"{"id":1,"command":"echo"}"#),
         None
     );
+    std::fs::remove_dir_all(&caps).unwrap();
 }
 
 #[test]
 fn default_handler_denies_everything() {
-    let app = Builder::new().build(context()).unwrap();
+    let app = Builder::new().build(context(&app_config("{}"))).unwrap();
     let raw = r#"{"id":1,"command":"anything","payload":null}"#;
     assert_eq!(
         handle_raw(app.invoke_handler(), raw).unwrap(),
         r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
+    );
+}
+
+#[test]
+fn acl_denies_a_command_before_it_reaches_the_handler() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let app = Builder::new()
+        .invoke_handler(move |invoke: Invoke| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            handler(invoke)
+        })
+        .build(context(&app_config(
+            r#"{"capabilities":[{"identifier":"main","windows":["main"],"permissions":["allow-echo"]}]}"#,
+        )))
+        .unwrap();
+
+    // Allowed in the window the capability names.
+    assert_eq!(
+        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"echo","payload":1}"#)
+            .unwrap(),
+        r#"window.__RATTLER__.resolve(1, true, 1)"#
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Not listed: denied without running the handler.
+    assert_eq!(
+        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":2,"command":"fail","payload":null}"#)
+            .unwrap(),
+        r#"window.__RATTLER__.resolve(2, false, {"error":"command not allowed"})"#
+    );
+    // Listed, but for another window: denied without running the handler.
+    assert_eq!(
+        dispatch(app.invoke_handler(), app.acl(), "hud", r#"{"id":3,"command":"echo","payload":1}"#)
+            .unwrap(),
+        r#"window.__RATTLER__.resolve(3, false, {"error":"command not allowed"})"#
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn builder_without_capabilities_allows_nothing() {
+    let app = Builder::new()
+        .invoke_handler(handler)
+        .build(context(&app_config("{}")))
+        .unwrap();
+    assert!(!app.acl().resolve("main", "echo"));
+    assert_eq!(
+        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
+            .unwrap(),
+        r#"window.__RATTLER__.resolve(1, false, {"error":"command not allowed"})"#
+    );
+}
+
+#[test]
+fn managed_state_is_reachable_from_a_command() {
+    struct Greeting(&'static str);
+
+    // The handler captures a clone of the store the app holds: one shared
+    // handle, so a read in the command sees what was inserted before build.
+    let state = rattler::Manager::new();
+    state.add_state(Greeting("hello from state"));
+    let app = Builder::new()
+        .manager(state.clone())
+        .invoke_handler(move |_invoke: Invoke| {
+            let greeting = state.state::<Greeting>();
+            Ok(json!({ "message": greeting.0 }))
+        })
+        .build(context(&app_config(
+            r#"{"capabilities":[{"identifier":"main","windows":["main"],"permissions":["allow-read"]}]}"#,
+        )))
+        .unwrap();
+
+    assert_eq!(
+        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"read","payload":null}"#)
+            .unwrap(),
+        r#"window.__RATTLER__.resolve(1, true, {"message":"hello from state"})"#
     );
 }

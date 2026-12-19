@@ -1,15 +1,20 @@
 //! Builder that assembles an application.
 
+use crate::acl::Acl;
 use crate::app::{App, Context};
 use crate::assets::AssetResolver;
 use crate::error::Error;
 use crate::ipc::{CommandHandler, Invoke, InvokeError, InvokeResponse};
+use crate::manager::Manager;
 
-/// Assembles an [`App`] from a [`Context`], an invoke handler and an asset source.
+/// Assembles an [`App`] from a [`Context`], an invoke handler, state and an
+/// asset source.
 #[derive(Default)]
 pub struct Builder {
     invoke_handler: Option<Box<dyn CommandHandler + Send + Sync>>,
     asset_resolver: Option<AssetResolver>,
+    manager: Manager,
+    capabilities_dir: Option<std::path::PathBuf>,
 }
 
 impl Builder {
@@ -26,9 +31,31 @@ impl Builder {
         self
     }
 
+    /// Makes `value` available to commands through
+    /// [`Manager::state`](crate::Manager::state), keyed by its type.
+    pub fn manage<T: Send + Sync + 'static>(self, value: T) -> Self {
+        self.manager.add_state(value);
+        self
+    }
+
+    /// Uses an existing state store, so a handler closure built with the same
+    /// (cloned) [`Manager`] reads what [`Builder::manage`] would insert.
+    pub fn manager(mut self, manager: Manager) -> Self {
+        self.manager = manager;
+        self
+    }
+
     /// Overrides where assets are served from (embedded assets by default).
     pub fn asset_resolver(mut self, resolver: AssetResolver) -> Self {
         self.asset_resolver = Some(resolver);
+        self
+    }
+
+    /// Overrides where capability files referenced by the config are read
+    /// from (`<rattler.json dir>/capabilities` by default, the convention
+    /// `rattler init`, the examples and the docs use).
+    pub fn capabilities_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.capabilities_dir = Some(dir.into());
         self
     }
 
@@ -36,10 +63,19 @@ impl Builder {
         let asset_resolver = self
             .asset_resolver
             .unwrap_or(AssetResolver::Embedded(context.assets()));
+        // shortcut: capability files load from disk at build() time instead
+        // of being embedded by generate_context! (the macro crate cannot be
+        // changed here). Embed them once the macro emits them next to assets.
+        let capabilities_dir = self
+            .capabilities_dir
+            .unwrap_or_else(|| default_capabilities_dir(context.config_path()));
+        let acl = Acl::from_config(context.config(), &capabilities_dir)?;
         Ok(App::new(
             context,
             self.invoke_handler.unwrap_or_else(|| Box::new(deny_all)),
             asset_resolver,
+            acl,
+            self.manager,
         ))
     }
 
@@ -49,7 +85,71 @@ impl Builder {
     }
 }
 
+/// Where capability files live when [`Builder::capabilities_dir`] is not
+/// set: `capabilities/` next to `rattler.json`, else `capabilities/` in the
+/// current directory.
+fn default_capabilities_dir(config_path: Option<&std::path::Path>) -> std::path::PathBuf {
+    match config_path.and_then(std::path::Path::parent) {
+        Some(dir) => dir.join("capabilities"),
+        None => std::path::PathBuf::from("capabilities"),
+    }
+}
+
 /// Default handler: nothing is allowed without an explicit handler.
 fn deny_all(_invoke: Invoke) -> InvokeResponse {
     Err(InvokeError::CommandNotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rattler_config::config::Config;
+
+    static ASSETS: &[(&str, &[u8])] = &[("/index.html", b"<html></html>")];
+
+    fn context() -> Context {
+        let config: Config = serde_json::from_str(
+            r#"{"productName":"t","version":"0.0.1","identifier":"com.example.t",
+                "app":{"security":{"capabilities":["default"]}}}"#,
+        )
+        .unwrap();
+        Context::new(config, ASSETS)
+    }
+
+    fn capabilities_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rattler-builder-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("default.json"),
+            r#"{"identifier":"default","windows":["main"],"permissions":["allow-greet"]}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn default_capabilities_dir_is_next_to_the_config() {
+        let path = std::path::Path::new("/app/rattler.json");
+        assert_eq!(
+            default_capabilities_dir(Some(path)),
+            std::path::PathBuf::from("/app/capabilities")
+        );
+        assert_eq!(
+            default_capabilities_dir(None),
+            std::path::PathBuf::from("capabilities")
+        );
+    }
+
+    #[test]
+    fn capability_reference_resolves_from_the_capabilities_dir() {
+        let dir = capabilities_dir("resolve");
+        let app = Builder::new()
+            .capabilities_dir(&dir)
+            .build(context())
+            .unwrap();
+        assert!(app.acl().resolve("main", "greet"));
+        assert!(!app.acl().resolve("main", "other"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

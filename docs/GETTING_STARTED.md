@@ -33,7 +33,7 @@ Builds the host and backend, then opens the app window. The CLI shells out to `c
 rattler build
 ```
 
-Produces a release build of the host binary with the backend linked in. 0.0.1 has no bundling or installers.
+Produces a release build of the host binary (`cargo build --release --features custom-protocol`) with the backend linked in where supported (Linux). 0.0.1 has no bundling or installers.
 
 ## Check your machine
 
@@ -41,7 +41,7 @@ Produces a release build of the host binary with the backend linked in. 0.0.1 ha
 rattler doctor
 ```
 
-Reports whether the tools Rattler needs (`cargo`, `rattle`, platform webview libraries) are present.
+Reports whether the tools Rattler needs (`rustc`, `cargo`, `rattle`, `bazel`) are present, and checks the configured frontend directory.
 
 ## Writing code
 
@@ -64,8 +64,8 @@ See [IPCC.md](IPCC.md) for the protocol, [ABI.md](ABI.md) for the backend contra
 
 | OS | Webview | 0.0.1 |
 |----|---------|-------|
-| macOS | WKWebView | supported (tested) |
-| Linux | WebKitGTK 4.1 | build-supported (GUI untested) |
+| macOS | WKWebView | Rust host supported; Rattle backend linking not available |
+| Linux | WebKitGTK 4.1 | Rust host supported; Rattle backend linking supported (`backend` feature) |
 | Windows | WebView2 | untested |
 
-The webview engine comes from the OS.
+The webview engine comes from the OS. The Rust host builds on macOS and Linux. Linking a Rattle backend over the C ABI is Linux only for now: on other platforms the ABI functions are stubs that return an "unsupported" error (`crates/rattler/src/abi.rs`).

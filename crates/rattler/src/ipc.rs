@@ -1,8 +1,16 @@
 //! Command dispatch between frontend and backend.
 
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
 use serde::ser::{Serialize, Serializer};
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::acl::Acl;
+
+/// Number of worker threads that run commands off the UI thread.
+pub const WORKERS: usize = 2;
 
 /// One message from the frontend: `{id, command, payload}`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -38,6 +46,8 @@ impl Invoke {
 /// What a command returns to the frontend.
 pub type InvokeResponse = Result<Value, InvokeError>;
 
+/// Why a command failed. Serialized to the frontend as
+/// `{"error": "<message>"}`, plus `code` and `data` for [`InvokeError::App`].
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum InvokeError {
     #[error("command not found")]
@@ -48,11 +58,26 @@ pub enum InvokeError {
     Backend,
     #[error("invalid payload: {0}")]
     InvalidPayload(String),
+    /// An app-defined failure: a stable `code`, a human `message`, and any
+    /// extra `data`. The frontend rejects the invoke promise with it.
+    #[error("{code}: {message}")]
+    App {
+        code: String,
+        message: String,
+        data: Value,
+    },
 }
 
 impl InvokeError {
     pub fn to_json(&self) -> Value {
-        serde_json::json!({ "error": self.to_string() })
+        match self {
+            Self::App {
+                code,
+                message,
+                data,
+            } => serde_json::json!({ "error": message, "code": code, "data": data }),
+            other => serde_json::json!({ "error": other.to_string() }),
+        }
     }
 }
 
@@ -110,16 +135,175 @@ pub fn handle_raw<H: CommandHandler + ?Sized>(handler: &H, raw: &str) -> Option<
     }
 }
 
+/// The request path shared by the IPC callback and tests: parse the
+/// envelope, check the window's allowlist, then dispatch.
+///
+/// A command the window may not run never reaches `handler`; it is answered
+/// with [`InvokeError::Denied`]. Malformed input gets no response.
+pub fn dispatch<H: CommandHandler + ?Sized>(
+    handler: &H,
+    acl: &Acl,
+    window: &str,
+    raw: &str,
+) -> Option<String> {
+    let invoke = match parse_invoke(raw) {
+        Some(invoke) => invoke,
+        None => {
+            eprintln!("rattler: dropping malformed IPC message");
+            return None;
+        }
+    };
+    let id = invoke.id();
+    let response = if acl.resolve(window, invoke.command()) {
+        handler.handle(invoke)
+    } else {
+        Err(InvokeError::Denied)
+    };
+    Some(format_response(id, &response))
+}
+
+/// Runs commands on background threads so the UI thread never executes one.
+///
+/// A command still reaches the app's shared state through [`Manager`], which
+/// is `Send + Sync` and captured by the handler. The response goes back
+/// through `deliver` as `(window label, response script)`, so the app can
+/// evaluate it in the webview of the window that sent the message.
+pub struct WorkerPool {
+    sender: Option<mpsc::Sender<Job>>,
+    workers: Vec<thread::JoinHandle<()>>,
+    deliver: Arc<Deliver>,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+type Deliver = dyn Fn(String, String) + Send + Sync;
+
+impl WorkerPool {
+    /// Starts `size` (at least one) worker threads. `deliver` receives the
+    /// window label and the response script from whichever worker finished
+    /// the command.
+    pub fn new(
+        size: usize,
+        deliver: impl Fn(String, String) + Send + Sync + 'static,
+    ) -> Self {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        let workers = (0..size.max(1))
+            .map(|_| {
+                let receiver = Arc::clone(&receiver);
+                thread::spawn(move || loop {
+                    let job = match receiver.lock().expect("worker queue lock").recv() {
+                        Ok(job) => job,
+                        Err(_) => return,
+                    };
+                    job();
+                })
+            })
+            .collect();
+        Self {
+            sender: Some(sender),
+            workers,
+            deliver: Arc::new(deliver),
+        }
+    }
+
+    /// Queues `job`. Returns `false` once the pool is shut down.
+    pub fn submit(&self, job: impl FnOnce() + Send + 'static) -> bool {
+        match &self.sender {
+            Some(sender) => sender.send(Box::new(job)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Queues one raw IPC message: ACL-check, run, deliver the response.
+    pub fn dispatch<H>(&self, handler: Arc<H>, acl: Arc<Acl>, window: String, raw: String) -> bool
+    where
+        H: CommandHandler + Send + Sync + 'static,
+    {
+        let deliver = Arc::clone(&self.deliver);
+        self.submit(move || {
+            if let Some(response) = dispatch(&*handler, &acl, &window, &raw) {
+                deliver(window, response);
+            }
+        })
+    }
+
+    /// A `'static` copy of [`dispatch`](Self::dispatch) for callbacks that
+    /// outlive this pool value (the pool itself stays alive until the app
+    /// exits, so its sender does too). `None` once the pool is shut down.
+    pub fn submit_handle(&self) -> Option<SubmitHandle> {
+        Some(SubmitHandle {
+            sender: self.sender.clone()?,
+            deliver: Arc::clone(&self.deliver),
+        })
+    }
+
+    /// Stops accepting jobs and joins the workers.
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.sender = None;
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A `'static` handle that queues raw IPC messages on a pool's workers.
+#[derive(Clone)]
+pub struct SubmitHandle {
+    sender: mpsc::Sender<Job>,
+    deliver: Arc<Deliver>,
+}
+
+impl SubmitHandle {
+    /// Queues one raw IPC message: ACL-check, run, deliver the response.
+    /// Returns `false` once the pool is shut down.
+    pub fn dispatch<H>(&self, handler: Arc<H>, acl: Arc<Acl>, window: String, raw: String) -> bool
+    where
+        H: CommandHandler + Send + Sync + ?Sized + 'static,
+    {
+        let deliver = Arc::clone(&self.deliver);
+        self.sender
+            .send(Box::new(move || {
+                if let Some(response) = dispatch(&*handler, &acl, &window, &raw) {
+                    deliver(window, response);
+                }
+            }))
+            .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
 
     fn handler(invoke: Invoke) -> InvokeResponse {
         match invoke.command() {
             "echo" => Ok(invoke.payload().clone()),
             _ => Err(InvokeError::CommandNotFound),
         }
+    }
+
+    /// Allows `echo` for the `main` window only.
+    fn acl_main_only() -> Acl {
+        let config: rattler_config::config::Config = serde_json::from_str(
+            r#"{"productName":"t","version":"0.0.1","identifier":"com.example.t",
+                "app":{"security":{"capabilities":[{"identifier":"main","windows":["main"],"permissions":["allow-echo"]}]}}}"#,
+        )
+        .unwrap();
+        Acl::from_config(&config, std::path::Path::new(".")).unwrap()
     }
 
     #[test]
@@ -161,6 +345,30 @@ mod tests {
     }
 
     #[test]
+    fn app_error_round_trips_through_format_response() {
+        let error = InvokeError::App {
+            code: "NOTE_MISSING".into(),
+            message: "no note 42".into(),
+            data: json!({ "id": 42 }),
+        };
+        let script = format_response(9, &Err(error));
+        // serde_json without `preserve_order` sorts object keys.
+        assert_eq!(
+            script,
+            r#"window.__RATTLER__.resolve(9, false, {"code":"NOTE_MISSING","data":{"id":42},"error":"no note 42"})"#
+        );
+        // The payload after `false` is valid JSON with every part kept.
+        let payload = script
+            .split_once(", false, ")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(payload).unwrap(),
+            json!({"error": "no note 42", "code": "NOTE_MISSING", "data": {"id": 42}})
+        );
+    }
+
+    #[test]
     fn wrap_command_dispatches() {
         let ok = wrap_command(&handler, Invoke::new(1, "echo", json!("hi")));
         assert_eq!(ok, r#"window.__RATTLER__.resolve(1, true, "hi")"#);
@@ -179,5 +387,109 @@ mod tests {
             handle_raw(&handler, r#"{"id":2,"command":"echo","payload":null}"#).as_deref(),
             Some("window.__RATTLER__.resolve(2, true, null)")
         );
+    }
+
+    #[test]
+    fn dispatch_checks_acl_before_handler() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let counting = move |invoke: Invoke| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            handler(invoke)
+        };
+        let acl = acl_main_only();
+        let raw = r#"{"id":1,"command":"echo","payload":"hi"}"#;
+
+        assert_eq!(
+            dispatch(&counting, &acl, "main", raw).unwrap(),
+            r#"window.__RATTLER__.resolve(1, true, "hi")"#
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Another window is not covered by the capability: denied, not run.
+        assert_eq!(
+            dispatch(&counting, &acl, "settings", raw).unwrap(),
+            r#"window.__RATTLER__.resolve(1, false, {"error":"command not allowed"})"#
+        );
+        // The command itself is not allowed even in "main".
+        assert_eq!(
+            dispatch(&counting, &acl, "main", r#"{"id":2,"command":"other","payload":null}"#)
+                .unwrap(),
+            r#"window.__RATTLER__.resolve(2, false, {"error":"command not allowed"})"#
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn dispatch_with_empty_acl_denies_everything() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let counting = move |invoke: Invoke| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            handler(invoke)
+        };
+        assert_eq!(
+            dispatch(&counting, &Acl::default(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
+                .unwrap(),
+            r#"window.__RATTLER__.resolve(1, false, {"error":"command not allowed"})"#
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn worker_pool_returns_before_a_slow_command_finishes() {
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let done = Arc::new(AtomicBool::new(false));
+        let pool = WorkerPool::new(1, |_window, _script| {});
+
+        let (job_started, job_release, job_done) =
+            (started.clone(), release.clone(), done.clone());
+        let start = Instant::now();
+        assert!(pool.submit(move || {
+            job_started.wait();
+            job_release.wait();
+            job_done.store(true, Ordering::SeqCst);
+        }));
+        // submit returned while the job is still blocked on the worker.
+        assert!(start.elapsed() < Duration::from_secs(5));
+        started.wait();
+        assert!(!done.load(Ordering::SeqCst));
+        release.wait();
+        pool.shutdown();
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn worker_pool_delivers_the_response() {
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let pool = WorkerPool::new(2, move |window, script| {
+            assert_eq!(window, "main");
+            sink.lock().unwrap().push(script);
+        });
+        assert!(pool.dispatch(
+            Arc::new(handler as fn(Invoke) -> InvokeResponse),
+            Arc::new(acl_main_only()),
+            "main".into(),
+            r#"{"id":5,"command":"echo","payload":1}"#.into(),
+        ));
+        let wait = Instant::now();
+        while delivered.lock().unwrap().is_empty() && wait.elapsed() < Duration::from_secs(5) {
+            thread::yield_now();
+        }
+        assert_eq!(
+            delivered.lock().unwrap().as_slice(),
+            [r#"window.__RATTLER__.resolve(5, true, 1)"#]
+        );
+        pool.shutdown();
+    }
+
+    #[test]
+    fn worker_pool_refuses_jobs_once_stopped() {
+        let mut pool = WorkerPool::new(1, |_, _| {});
+        assert!(pool.submit(|| {}));
+        pool.stop();
+        assert!(!pool.submit(|| {}));
     }
 }
