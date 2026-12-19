@@ -111,6 +111,9 @@ impl Builder {
 /// Where capability files live when neither an override nor embedded
 /// capabilities are available: `capabilities/` next to `rattler.json`, else
 /// `capabilities/` in the current directory.
+///
+/// Dev-only fallback: a bundled app carries its capabilities embedded, so
+/// this path is for `cargo run` and the examples, never for a shipped build.
 fn default_capabilities_dir(config_path: Option<&std::path::Path>) -> std::path::PathBuf {
     match config_path.and_then(std::path::Path::parent) {
         Some(dir) => dir.join("capabilities"),

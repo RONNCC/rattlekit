@@ -27,7 +27,7 @@ rattler dev
 
 Builds the host and backend, then opens the app window. The CLI shells out to `cargo` and `rattle`.
 
-Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattler.json` at it, or pass `rattler dev --dev-url http://localhost:5173`. The host then loads that URL in the webview instead of the embedded assets, so hot reload works, and it still injects the IPC bridge; IPC is accepted from the dev server's origin only. `--dev-url` wins over `build.devUrl`. With neither set, the embedded frontend is served and must be built first.
+Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattler.json` at it, or pass `rattler dev --dev-url http://localhost:5173`. The host then loads that URL in the webview instead of the embedded assets, so hot reload works, and it still injects the IPC bridge. The dev origin is trusted exactly and only in debug builds: only that exact origin (scheme, host, port) is accepted for IPC, and the dev server is trusted as-is, so `build.devUrl` must stay `null` in anything you ship. `--dev-url` wins over `build.devUrl`. With neither set, the embedded frontend is served and must be built first.
 
 ## Build
 
@@ -46,6 +46,8 @@ rattler doctor
 Reports whether the tools Rattler needs (`rustc`, `cargo`, `rattle`, `bazel`) are present, and checks the configured frontend directory.
 
 ## Writing code
+
+`#[rattler::command]` functions need `serde` and `serde_json` as dependencies of the crate that declares them: the generated wrapper deserializes the payload with `serde` and produces JSON with `serde_json`.
 
 Frontend:
 

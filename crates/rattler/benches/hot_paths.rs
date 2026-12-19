@@ -93,31 +93,72 @@ fn bench_ipc(c: &mut Criterion) {
     group.finish();
 }
 
-/// End-to-end IPC through the real worker pool, ACL included: submit one
-/// message and wait for its response script.
+/// End-to-end IPC through the real worker pool, ACL included: submit messages
+/// and wait for their response scripts.
 fn bench_ipc_pool(c: &mut Criterion) {
     use std::sync::Arc;
 
     let mut group = c.benchmark_group("ipc pool");
     group.measurement_time(Duration::from_secs(2));
     let raw = r#"{"id":42,"command":"greet","payload":{"name":"bench"}}"#;
+    // `secret` is allowed and denied in `acl_config`, so the deny wins.
+    let denied = r#"{"id":43,"command":"secret","payload":null}"#;
+    let big = serde_json::json!({
+        "items": (0..500).map(|i| serde_json::json!({"id": i, "name": format!("item {i}")})).collect::<Vec<_>>()
+    });
+    let big_raw = serde_json::json!({"id": 7, "command": "echo", "payload": big}).to_string();
 
     // Setup is one roundtrip on a reused pool: 4 concurrent invokes wait for
     // 4 replies, so the bench measures steady-state throughput, not spawn cost.
-    group.bench_function("roundtrip greet x4 concurrent (4 workers)", |b| {
+    // The 2-worker variant mirrors the app default (`ipc::WORKERS`).
+    for workers in [2, 4] {
+        group.bench_function(
+            format!("roundtrip greet x4 concurrent ({workers} workers)"),
+            |b| {
+                let (tx, rx) = std::sync::mpsc::channel::<String>();
+                let pool = WorkerPool::new(workers, move |window: String, script: String| {
+                    let _ = (window, tx.send(script));
+                });
+                let acl =
+                    Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
+                let handler = Arc::new(handler as fn(Invoke) -> InvokeResponse);
+                b.iter(|| {
+                    for _ in 0..4 {
+                        assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), raw.into()));
+                    }
+                    for _ in 0..4 {
+                        black_box(rx.recv().expect("response"));
+                    }
+                });
+            },
+        );
+    }
+
+    // A denied command is rejected by the ACL on a worker, then delivered.
+    group.bench_function("denied command (2 workers)", |b| {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let pool = WorkerPool::new(4, move |script: String, _| {
-            let _ = tx.send(script);
+        let pool = WorkerPool::new(2, move |window: String, script: String| {
+            let _ = (window, tx.send(script));
         });
         let acl = Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
         let handler = Arc::new(handler as fn(Invoke) -> InvokeResponse);
         b.iter(|| {
-            for _ in 0..4 {
-                assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), raw.into()));
-            }
-            for _ in 0..4 {
-                black_box(rx.recv().expect("response"));
-            }
+            assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), denied.into()));
+            black_box(rx.recv().expect("response"));
+        });
+    });
+
+    // A 500-item payload parsed, echoed and re-serialized on a worker.
+    group.bench_function("500-item payload (2 workers)", |b| {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let pool = WorkerPool::new(2, move |window: String, script: String| {
+            let _ = (window, tx.send(script));
+        });
+        let acl = Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
+        let handler = Arc::new(handler as fn(Invoke) -> InvokeResponse);
+        b.iter(|| {
+            assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), big_raw.clone()));
+            black_box(rx.recv().expect("response"));
         });
     });
     group.finish();

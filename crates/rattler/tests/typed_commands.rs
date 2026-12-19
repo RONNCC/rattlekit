@@ -3,7 +3,8 @@
 
 use rattler::ipc::handle_raw;
 use rattler::command;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 #[command]
 fn add(a: u32, b: u32) -> Result<u32, String> {
@@ -13,6 +14,21 @@ fn add(a: u32, b: u32) -> Result<u32, String> {
 #[command]
 fn ping() -> Result<&'static str, String> {
     Ok("pong")
+}
+
+#[command]
+fn inc(n: u32) -> Result<u32, String> {
+    Ok(n + 1)
+}
+
+#[command]
+fn maybe(flag: Option<bool>) -> Result<String, String> {
+    Ok(format!("{flag:?}"))
+}
+
+#[command]
+fn total(values: Vec<u32>) -> Result<u32, String> {
+    Ok(values.iter().sum())
 }
 
 #[derive(Deserialize)]
@@ -28,8 +44,27 @@ fn save(note: Note) -> Result<String, String> {
     Ok(note.title)
 }
 
+#[derive(Debug, Error, Serialize)]
+#[error("note not found")]
+struct NotFound;
+
+#[command(code = "note_not_found")]
+fn load(_id: String) -> Result<String, NotFound> {
+    Err(NotFound)
+}
+
+// Same short name as `NotFound`, different module: only the override tells them apart.
+#[command]
+fn load_plain(_id: String) -> Result<String, NotFound> {
+    Err(NotFound)
+}
+
 fn call(raw: &str) -> String {
-    handle_raw(&rattler::generate_handler![add, ping, save], raw).unwrap()
+    handle_raw(
+        &rattler::generate_handler![add, ping, inc, maybe, total, save, load, load_plain],
+        raw,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -49,11 +84,62 @@ fn no_arg_command_ignores_the_payload() {
 }
 
 #[test]
+fn no_arg_command_ignores_a_non_null_payload() {
+    assert_eq!(
+        call(r#"{"id":7,"command":"ping","payload":{"ignored":true}}"#),
+        r#"window.__RATTLER__.resolve(7, true, "pong")"#
+    );
+}
+
+#[test]
 fn single_struct_arg_is_the_payload() {
     assert_eq!(
         call(r#"{"id":3,"command":"save","payload":{"title":"hello"}}"#),
         r#"window.__RATTLER__.resolve(3, true, "hello")"#
     );
+}
+
+#[test]
+fn single_primitive_arg_is_the_bare_payload() {
+    assert_eq!(
+        call(r#"{"id":8,"command":"inc","payload":41}"#),
+        r#"window.__RATTLER__.resolve(8, true, 42)"#
+    );
+}
+
+#[test]
+fn single_primitive_arg_rejects_an_object_payload() {
+    let response = call(r#"{"id":9,"command":"inc","payload":{"n":41}}"#);
+    assert!(response.contains("invalid payload"), "{response}");
+}
+
+#[test]
+fn option_arg_accepts_null_and_a_value() {
+    assert_eq!(
+        call(r#"{"id":10,"command":"maybe","payload":null}"#),
+        r#"window.__RATTLER__.resolve(10, true, "None")"#
+    );
+    assert_eq!(
+        call(r#"{"id":11,"command":"maybe","payload":true}"#),
+        r#"window.__RATTLER__.resolve(11, true, "Some(true)")"#
+    );
+}
+
+#[test]
+fn vec_arg_is_the_payload() {
+    assert_eq!(
+        call(r#"{"id":12,"command":"total","payload":[1,2,3]}"#),
+        r#"window.__RATTLER__.resolve(12, true, 6)"#
+    );
+}
+
+#[test]
+fn wrong_shape_payload_is_an_invalid_payload() {
+    let response = call(r#"{"id":13,"command":"total","payload":{"values":[1]}}"#);
+    assert!(response.contains("invalid payload"), "{response}");
+
+    let response = call(r#"{"id":14,"command":"add","payload":"nope"}"#);
+    assert!(response.contains("invalid payload"), "{response}");
 }
 
 #[test]
@@ -84,4 +170,26 @@ fn err_maps_to_an_app_error() {
             })
         )
     );
+}
+
+#[test]
+fn code_attribute_overrides_the_error_code() {
+    let response = call(r#"{"id":15,"command":"load","payload":"x"}"#);
+    assert_eq!(
+        response,
+        format!(
+            "window.__RATTLER__.resolve(15, false, {})",
+            serde_json::json!({
+                "error": "note not found",
+                "code": "note_not_found",
+                "data": null,
+            })
+        )
+    );
+}
+
+#[test]
+fn without_the_attribute_the_code_is_the_short_type_name() {
+    let response = call(r#"{"id":16,"command":"load_plain","payload":"x"}"#);
+    assert!(response.contains(r#""code":"NotFound""#), "{response}");
 }

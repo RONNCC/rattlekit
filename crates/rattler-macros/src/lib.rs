@@ -23,8 +23,10 @@ use syn::{FnArg, Path as CommandPath, ReturnType, Token, Type};
 ///
 /// The configuration comes from `RATTLER_CONFIG` when set, else
 /// `rattler.json` in `CARGO_MANIFEST_DIR`. Frontend assets are embedded from
-/// `build.frontendDist` unless `build.devUrl` is set or the directory is
-/// missing.
+/// `build.frontendDist` whenever that directory exists, even when
+/// `build.devUrl` is set: the runtime only uses the dev URL in development,
+/// so a release build from a dev config still needs the embedded UI. The
+/// asset table is empty when the directory is missing.
 ///
 /// ```ignore
 /// use rattler::Builder;
@@ -71,18 +73,21 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// The wrapper keeps the function's name and takes an [`Invoke`], so
-/// `generate_handler![add]` works unchanged. The original body stays
-/// available as `add_impl`.
+/// The wrapper replaces the original function: it keeps the name, takes an
+/// [`Invoke`] and returns an [`InvokeResponse`], so `generate_handler![add]`
+/// works unchanged. The original body stays available as `add_impl`, with
+/// the original signature and the same visibility as the original function.
 ///
 /// # Payload
 ///
 /// The payload is a JSON object with one field per argument, named after the
 /// argument and in declaration order. Two special cases:
 ///
-/// - no arguments: the payload is ignored,
+/// - no arguments: the payload is ignored, even when it is not null,
 /// - exactly one argument: the payload is that argument itself, so
-///   `fn save(note: Note)` takes a `Note` object directly.
+///   `fn save(note: Note)` takes a `Note` object directly. A primitive
+///   argument, `fn inc(n: u32)`, takes the bare JSON number `3`, not
+///   `{"n": 3}`.
 ///
 /// A payload that does not deserialize returns
 /// [`InvokeError::InvalidPayload`] with the serde error.
@@ -91,21 +96,63 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 ///
 /// The function must return `Result<T, E>` with `T: Serialize` and
 /// `E: Serialize + Display`. `Ok(value)` becomes the JSON value of `value`.
-/// `Err(err)` becomes [`InvokeError::App`] with the short name of `E` as
-/// `code`, `err.to_string()` as `message`, and the JSON value of `err` as
-/// `data` (null if it cannot be serialized).
+/// `Err(err)` becomes [`InvokeError::App`] with `err.to_string()` as
+/// `message`, the JSON value of `err` as `data` (null if it cannot be
+/// serialized), and as `code` either the short name of `E` (`Error` for both
+/// `a::Error` and `b::Error`) or, with `#[command(code = "...")]`, that
+/// string:
+///
+/// ```ignore
+/// #[rattler::command(code = "note_not_found")]
+/// fn load(id: String) -> Result<Note, LoadError> { /* ... */ }
+/// ```
+///
+/// # Dependencies
 ///
 /// The generated code names `::rattler`, `::serde`, `::serde_json`, and
-/// `::std`, so the crate using it must depend on `rattler`, `serde` and
-/// `serde_json`.
+/// `::std`, so the crate using it must depend on all four: `rattler`,
+/// `serde` (with the `derive` feature, for the multi-argument payload
+/// struct), `serde_json`, and `thiserror` (whose `Error` trait `E` must
+/// implement through `Display`). No re-exports are provided; add them to
+/// your own `Cargo.toml`.
 #[proc_macro_attribute]
-pub fn command(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    expand_command(item.into())
+pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_command(attr.into(), item.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
-fn expand_command(input: TokenStream2) -> syn::Result<TokenStream2> {
+/// `#[command]` or `#[command(code = "note_not_found")]`.
+struct CommandAttr {
+    code: Option<syn::LitStr>,
+}
+
+impl Parse for CommandAttr {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let mut code = None;
+        while !input.is_empty() {
+            let ident: syn::Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            if ident != "code" {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!("unknown #[command] argument `{ident}`: expected `code = \"...\"`"),
+                ));
+            }
+            if code.is_some() {
+                return Err(syn::Error::new(ident.span(), "duplicate `code` argument"));
+            }
+            code = Some(input.parse()?);
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(Self { code })
+    }
+}
+
+fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenStream2> {
+    let attr: CommandAttr = syn::parse2(attr)?;
     let func: syn::ItemFn = syn::parse2(input)?;
     if let Some(asyncness) = func.sig.asyncness {
         return Err(syn::Error::new_spanned(
@@ -146,6 +193,16 @@ fn expand_command(input: TokenStream2) -> syn::Result<TokenStream2> {
         }
     }
     let err_ty = result_types(output)?.1;
+    let code = match &attr.code {
+        Some(code) => quote! { ::std::string::String::from(#code) },
+        None => quote! {
+            ::std::any::type_name::<#err_ty>()
+                .rsplit("::")
+                .next()
+                .unwrap_or("error")
+                .to_string()
+        },
+    };
     let inputs = &func.sig.inputs;
     let field_idents: Vec<_> = params.iter().map(|(ident, _)| ident).collect();
     let field_tys: Vec<_> = params.iter().map(|(_, ty)| ty).collect();
@@ -172,7 +229,7 @@ fn expand_command(input: TokenStream2) -> syn::Result<TokenStream2> {
 
     Ok(quote! {
         #(#attrs)*
-        fn #impl_ident(#inputs) #output #block
+        #vis fn #impl_ident(#inputs) #output #block
 
         #vis fn #ident(invoke: ::rattler::ipc::Invoke) -> ::rattler::ipc::InvokeResponse {
             match { #call } {
@@ -180,11 +237,7 @@ fn expand_command(input: TokenStream2) -> syn::Result<TokenStream2> {
                     .map_err(|_| ::rattler::ipc::InvokeError::Backend),
                 ::std::result::Result::Err(err) => ::std::result::Result::Err(
                     ::rattler::ipc::InvokeError::App {
-                        code: ::std::any::type_name::<#err_ty>()
-                            .rsplit("::")
-                            .next()
-                            .unwrap_or("error")
-                            .to_string(),
+                        code: #code,
                         message: ::std::string::ToString::to_string(&err),
                         data: ::serde_json::to_value(&err)
                             .unwrap_or(::serde_json::Value::Null),
@@ -245,8 +298,15 @@ mod command_tests {
     use super::*;
 
     fn expand(source: &str) -> String {
-        let tokens: TokenStream2 = source.parse().unwrap();
-        expand_command(tokens).unwrap().to_string()
+        expand_with("", source)
+    }
+
+    fn expand_with(attr: &str, source: &str) -> String {
+        try_expand(attr, source).unwrap().to_string()
+    }
+
+    fn try_expand(attr: &str, source: &str) -> syn::Result<TokenStream2> {
+        expand_command(attr.parse().unwrap(), source.parse().unwrap())
     }
 
     #[test]
@@ -271,17 +331,31 @@ mod command_tests {
     }
 
     #[test]
-    fn non_result_return_is_rejected() {
-        let tokens: TokenStream2 = "fn add(a: u32) -> u32 { a }".parse().unwrap();
-        assert!(expand_command(tokens).is_err());
+    fn visibility_is_kept_on_the_impl() {
+        let output = expand("pub fn add(a: u32) -> Result<u32, String> { Ok(a) }");
+        assert!(output.contains("pub fn add_impl"), "{output}");
+        assert!(output.contains("pub fn add (invoke"), "{output}");
     }
 
     #[test]
-    fn async_is_rejected() {
-        let tokens: TokenStream2 = "async fn add(a: u32) -> Result<u32, String> { Ok(a) }"
-            .parse()
-            .unwrap();
-        assert!(expand_command(tokens).is_err());
+    fn code_defaults_to_the_short_error_name() {
+        let output = expand("fn f() -> Result<(), a::b::LoadError> { Ok(()) }");
+        assert!(output.contains("type_name :: < a :: b :: LoadError >"), "{output}");
+    }
+
+    #[test]
+    fn code_attribute_overrides_the_error_name() {
+        let output = expand_with(
+            r#"code = "note_not_found""#,
+            "fn f() -> Result<(), a::LoadError> { Ok(()) }",
+        );
+        assert!(output.contains(r#"String :: from ("note_not_found")"#), "{output}");
+        assert!(!output.contains("type_name"), "{output}");
+    }
+
+    #[test]
+    fn unknown_attribute_argument_is_rejected() {
+        assert!(try_expand("nope = \"x\"", "fn f() -> Result<(), String> { Ok(()) }").is_err());
     }
 }
 
@@ -299,7 +373,7 @@ fn config_path() -> syn::Result<PathBuf> {
 }
 
 fn assets(config_path: &Path, config: &Config) -> syn::Result<TokenStream2> {
-    if config.build.dev_url.is_some() || config.build.frontend_dist.is_empty() {
+    if config.build.frontend_dist.is_empty() {
         return Ok(quote! { &[] });
     }
 

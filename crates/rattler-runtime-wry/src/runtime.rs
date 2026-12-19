@@ -13,8 +13,8 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 
 use rattler_runtime::{
-    AssetRequest, EventProxy, IpcMessage, Runtime, RuntimeBackend, RuntimeError, RuntimeHandle,
-    WebviewAttributes, WebviewId, WindowAttributes, WindowId,
+    origin_matches, AssetRequest, EventProxy, IpcMessage, Runtime, RuntimeBackend, RuntimeError,
+    RuntimeHandle, WebviewAttributes, WebviewId, WindowAttributes, WindowId,
 };
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -596,27 +596,14 @@ fn navigation_allowed(url: &str, schemes: &[String], allowed_origins: &[String])
     if url == "about:blank" {
         return true;
     }
-    if let Some(origin) = origin_of(url) {
-        if allowed_origins
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
-        {
-            return true;
-        }
+    if origin_matches(url, allowed_origins) {
+        return true;
     }
     url.split_once(':').is_some_and(|(scheme, _)| {
         schemes
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
     })
-}
-
-/// `http://localhost:5173/app` -> `http://localhost:5173`, scheme
-/// lowercased; `None` when `url` is not absolute.
-fn origin_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    Some(format!("{}://{authority}", scheme.to_ascii_lowercase()))
 }
 
 /// The IPC message for a request posted by the webview of `window`.

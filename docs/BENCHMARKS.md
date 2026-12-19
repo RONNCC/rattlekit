@@ -58,9 +58,13 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 | IPC echo, small payload | 1.42 µs |
 | IPC echo, 500-item payload | 258 µs |
 | IPC malformed message | 484 ns |
-| ACL allow hit (glob window) | 24.8 ns |
-| ACL deny wins | 18.6 ns |
-| ACL miss (default deny) | 22.0 ns |
+| ACL allow hit (glob window) | 24.4 ns |
+| ACL deny wins | 18.7 ns |
+| ACL miss (default deny) | 22.5 ns |
+| Worker-pool roundtrip, 4 concurrent, 2 workers | 11.1 µs |
+| Worker-pool roundtrip, 4 concurrent, 4 workers | 15.7 µs |
+| Worker-pool denied command (2 workers) | 7.92 µs |
+| Worker-pool 500-item payload (2 workers) | 144 µs |
 
 Reading:
 
@@ -68,6 +72,7 @@ Reading:
 - A dev-dir miss costs 10x an embedded miss because it still touches the filesystem; embedded misses are pure in-memory comparisons.
 - IPC cost scales with payload size (JSON parse + re-serialize), not with message count: a small message is ~1.4 µs, so a 60 fps UI exchanging hundreds of messages per second spends well under a millisecond per frame in the host.
 - ACL resolution is tens of nanoseconds even with a glob-matched window and a deny rule, so enforcing it on every invoke is free.
+- The worker pool adds ~2.8 µs per concurrent message over the raw dispatch (11.1 µs for 4 roundtrips on 2 workers, i.e. thread handoff + response delivery), and a denied command is cheaper than a full one because it never reaches the handler. More workers is not faster for 4 tiny messages: 4 workers measure 15.7 µs, since oversubscription costs more in handoff than it saves.
 
 ## Takeaways
 

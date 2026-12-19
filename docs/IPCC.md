@@ -53,8 +53,8 @@ Errors are generic. A denied command or an unknown command does not reveal wheth
 
 ## Security rules
 
-1. **Origin.** Only local assets are loaded. Requests from any other origin are not served.
+1. **Origin.** IPC is accepted only from the app's own origin, or the exact dev server origin in a debug build. The bridge is injected into every frame, so the origin check is the trust boundary.
 2. **Allowlist.** A command runs only if a capability grants `allow-<command>`. `deny-<command>` wins over an allow. Nothing is allowed by default: with no capabilities, every command is denied.
 3. **Generic errors.** Rejections return the same generic error shape, so a caller cannot probe the command table.
 
-Permission ids: `allow-<command>`, `deny-<command>`, and `core:default`. `listen`/`emit` are bridge-local, so `core:default` currently grants no host command.
+Permission ids: `allow-<command>`, `deny-<command>`, and `core:default`. `core:default` is reserved for the framework's own host commands and grants none today: `listen`/`emit` are bridge-local, not host commands.

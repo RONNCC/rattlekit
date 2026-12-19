@@ -71,10 +71,24 @@ That split keeps the host runtime replaceable, lets the trait layer compile with
 
 0.0.1 keeps only what guards against frontend compromise:
 
-- **Local-only origin.** The webview only ever loads local assets.
+- **Origin is the trust boundary.** The bridge is injected into every frame of the webview, so any page loaded there can call it. The host therefore accepts IPC only from the app's own origin (`rattler://localhost`) or, in development, the exact dev server origin. Anything else is dropped before dispatch.
+- **Dev URL is debug-only.** `rattler dev` (or `build.devUrl`) points the webview at a frontend dev server instead of the embedded assets. Only that exact origin (scheme, host, port) is trusted, and only while it is configured. `build.devUrl` must be `null` in a shipped build: the dev server is trusted as-is, so never ship a `rattler.json` with it set.
 - **Default-deny allowlist.** Every command must be granted by a capability.
 - **Strict CSP.** Assets are served with a Content-Security-Policy header; `security.csp` overrides the builtin policy.
 
-Assets are served through a custom protocol handler in `rattler::assets` with path traversal defense and MIME detection. There is no dev HTTP server: assets always go through the custom protocol.
+Assets are served through a custom protocol handler in `rattler::assets` with path traversal defense and MIME detection. A normal run has no dev HTTP server: assets go through the custom protocol. Only `rattler dev` with a dev URL loads over HTTP.
+
+## Commands and capabilities
+
+There are two command systems:
+
+- **Rust typed commands**: `#[rattler::command]` functions dispatched by `generate_handler!` in the host process (see above).
+- **The Rattle ABI**: commands implemented in the Rattle backend and called over the C ABI (see [ABI.md](ABI.md)).
+
+Both go through the same ACL, keyed by command name.
+
+`app.security.capabilities` entries are either a file reference or inline JSON. A reference resolves by file name under `capabilities/` next to `rattler.json`: `"capabilities/default.json"` and the bare `"default"` both name `capabilities/default.json`. `generate_context!` embeds each referenced file at compile time (keyed by file stem); inline capabilities are handled at runtime.
+
+Permission ids are `allow-<command>`, `deny-<command>` and `core:default`. `core:default` is reserved for the framework's own host commands and currently grants nothing: `event:listen`/`event:emit` are bridge-local, not host commands.
 
 Tauri's extra layers (plugin ACL scopes, isolation patterns, runtime authority) exist for multi-window plugin ecosystems and are not part of 0.0.1.

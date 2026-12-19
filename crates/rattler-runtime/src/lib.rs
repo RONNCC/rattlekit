@@ -320,11 +320,95 @@ pub trait Runtime: Sized {
     ) -> Result<(), RuntimeError>;
 }
 
+/// The origin of an absolute `url`: its scheme (lowercased) and authority,
+/// with userinfo stripped and default ports dropped.
+///
+/// The authority is cut at the first `/`, `?` or `#`; everything up to the
+/// last `@` in it is userinfo; `:80` is dropped for http and `:443` for
+/// https. Returns `None` when `url` has no `scheme://authority` part.
+pub fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if authority.is_empty() {
+        return None;
+    }
+    let authority = match scheme.as_str() {
+        "http" => authority.strip_suffix(":80").unwrap_or(authority),
+        "https" => authority.strip_suffix(":443").unwrap_or(authority),
+        _ => authority,
+    };
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Whether `uri`'s origin equals one of `allowed`, ignoring case.
+pub fn origin_matches(uri: &str, allowed: &[String]) -> bool {
+    origin_of(uri).is_some_and(|origin| {
+        allowed
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn origin_is_the_scheme_and_authority() {
+        assert_eq!(
+            origin_of("http://localhost:5173/app?x=1").as_deref(),
+            Some("http://localhost:5173")
+        );
+        // The path, query and fragment are not part of the origin.
+        assert_eq!(
+            origin_of("http://localhost:5173?a#b").as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert_eq!(
+            origin_of("rattler://localhost/index.html").as_deref(),
+            Some("rattler://localhost")
+        );
+        assert_eq!(origin_of("nonsense"), None);
+        assert_eq!(origin_of("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn origin_normalizes_case_userinfo_and_default_ports() {
+        assert_eq!(
+            origin_of("HTTP://LocalHost:5173/").as_deref(),
+            Some("http://LocalHost:5173")
+        );
+        assert_eq!(
+            origin_of("http://user:pw@example.com:80/x").as_deref(),
+            Some("http://example.com")
+        );
+        assert_eq!(
+            origin_of("https://user@example.com:443").as_deref(),
+            Some("https://example.com")
+        );
+        // A non-default port stays.
+        assert_eq!(
+            origin_of("http://example.com:8080/").as_deref(),
+            Some("http://example.com:8080")
+        );
+    }
+
+    #[test]
+    fn origin_matches_is_exact_and_case_insensitive() {
+        let allowed = vec!["http://localhost:5173".to_string()];
+        assert!(origin_matches("http://localhost:5173/", &allowed));
+        assert!(origin_matches("HTTP://LocalHost:5173/app", &allowed));
+        assert!(!origin_matches("http://localhost:51730/", &allowed));
+        assert!(!origin_matches("http://localhost:5173.evil.com/", &allowed));
+        assert!(!origin_matches("https://localhost:5173/", &allowed));
+        assert!(!origin_matches("nonsense", &allowed));
+    }
 
     #[test]
     fn event_proxy_is_send_sync() {

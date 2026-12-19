@@ -60,17 +60,24 @@ impl Rule {
     }
 }
 
-/// A reference's file name: `default` -> `default.json`.
+/// A reference's file name: its last path segment, with `.json` appended if
+/// missing. `default`, `default.json` and `capabilities/default.json` all give
+/// `default.json`.
+///
+/// A reference names a capability by file name only: any leading path is
+/// discarded, so every reference resolves under the one capabilities dir.
 pub fn capability_file(reference: &str) -> String {
-    if reference.ends_with(".json") {
-        reference.to_string()
+    let name = reference.rsplit('/').next().unwrap_or(reference);
+    if name.ends_with(".json") {
+        name.to_string()
     } else {
-        format!("{reference}.json")
+        format!("{name}.json")
     }
 }
 
-/// The key a reference is embedded under: its file stem, so
-/// `default`, `default.json` and `capabilities/default.json` all match `default`.
+/// The key a reference is embedded under: its file stem, by the same rule as
+/// [`capability_file`], so `default`, `default.json` and
+/// `capabilities/default.json` all match `default`.
 pub fn capability_key(reference: &str) -> &str {
     let name = reference.rsplit('/').next().unwrap_or(reference);
     name.strip_suffix(".json").unwrap_or(name)
@@ -83,7 +90,8 @@ pub struct Acl {
 }
 
 impl Acl {
-    /// Build the allowlist from config entries. File references load from
+    /// Build the allowlist from config entries. A file reference names a
+    /// capability by file name (see [`capability_file`]) and loads from
     /// `capabilities_dir`; a missing or unparseable file is an error, never a skip.
     pub fn from_config(config: &Config, capabilities_dir: &Path) -> Result<Self, Error> {
         let mut rules = Vec::new();
@@ -107,8 +115,9 @@ impl Acl {
     }
 
     /// Build the allowlist from embedded capability contents, as
-    /// `generate_context!` pairs them `(name, contents)`. A reference missing
-    /// from the table is an error naming it.
+    /// `generate_context!` pairs them `(name, contents)`. A reference names a
+    /// capability by file name (see [`capability_key`]); one missing from the
+    /// table is an error naming it.
     pub fn from_embedded(
         embedded: &[(&str, &str)],
         config: &Config,
@@ -218,6 +227,46 @@ mod tests {
         let exact = acl(&[cap(&["main"], &[allow("greet")])]);
         assert!(exact.resolve("main", "greet"));
         assert!(!exact.resolve("settings", "greet"));
+    }
+
+    #[test]
+    fn reference_forms_resolve_to_the_same_capability() {
+        // A reference names a capability by file name: every form gives the
+        // same file name and embedded key.
+        for reference in ["default", "default.json", "capabilities/default.json"] {
+            assert_eq!(capability_file(reference), "default.json", "{reference}");
+            assert_eq!(capability_key(reference), "default", "{reference}");
+        }
+        assert_eq!(capability_file("nested/dir/other.json"), "other.json");
+        assert_eq!(capability_key("nested/dir/other"), "other");
+    }
+
+    fn reference_config(reference: &str) -> Config {
+        serde_json::from_value(serde_json::json!({
+            "productName": "t", "version": "0.0.1", "identifier": "com.example.t",
+            "app": {"security": {"capabilities": [reference]}},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn reference_forms_load_the_same_disk_and_embedded_capability() {
+        let dir = std::env::temp_dir()
+            .join(format!("rattler-acl-reference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"{"identifier":"default","windows":["main"],"permissions":["allow-greet"]}"#;
+        std::fs::write(dir.join("default.json"), text).unwrap();
+        let embedded: &[(&str, &str)] = &[("default", text)];
+
+        for reference in ["default", "default.json", "capabilities/default.json"] {
+            let config = reference_config(reference);
+            let disk = Acl::from_config(&config, &dir).unwrap();
+            assert!(disk.resolve("main", "greet"), "{reference}");
+            let embed = Acl::from_embedded(embedded, &config).unwrap();
+            assert!(embed.resolve("main", "greet"), "{reference}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

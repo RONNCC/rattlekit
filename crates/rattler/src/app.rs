@@ -157,7 +157,19 @@ impl App {
         } = self;
         // `rattler dev` exports the dev server URL; `build.devUrl` is the
         // fallback, and the embedded assets are used when neither is set.
-        let dev_url = dev_url(std::env::var("RATTLER_DEV_URL").ok(), config.build.dev_url.clone());
+        // A release build ignores both: loading a remote origin there would
+        // also make the bridge trust it.
+        let configured_dev_url =
+            dev_url_from(std::env::var("RATTLER_DEV_URL").ok(), config.build.dev_url.clone());
+        let dev_url = dev_url(configured_dev_url.clone(), cfg!(debug_assertions));
+        if dev_url.is_none() {
+            if let Some(url) = configured_dev_url {
+                eprintln!(
+                    "rattler: ignoring dev server {url:?} in a release build; \
+                     embedded assets are used"
+                );
+            }
+        }
         let windows = if config.app.windows.is_empty() {
             vec![config.default_window()]
         } else {
@@ -224,15 +236,18 @@ impl App {
 
         // The dev server (if any) is the only other origin the bridge
         // trusts: `rattler dev` loads the frontend from it.
-        let dev_origin = dev_url.as_deref().and_then(origin_of);
+        let dev_origin: Option<String> = dev_url.as_deref().and_then(rattler_runtime::origin_of);
         // Empty in production, so the webview may only navigate to the app.
         let allowed_origins: Vec<String> = dev_origin.iter().cloned().collect();
         let ipc_handler = {
             let handler: Arc<dyn CommandHandler + Send + Sync> = handler;
             let acl = Arc::clone(&acl);
-            let pool = pool
-                .submit_handle()
-                .expect("worker pool lives for the app's lifetime");
+            // Only `None` if the pool shut down first: log and drop messages
+            // instead of panicking.
+            let pool = pool.submit_handle();
+            if pool.is_none() {
+                eprintln!("rattler: worker pool already shut down, ipc disabled");
+            }
             Box::new(move |message: rattler_runtime::IpcMessage| {
                 // Only the app's own pages may talk over the bridge; a
                 // navigated page keeps the injected IPC object otherwise.
@@ -240,7 +255,15 @@ impl App {
                     eprintln!("rattler: ipc message from foreign origin {:?} dropped", message.uri);
                     return;
                 }
-                if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
+                let Some(pool) = &pool else {
+                    return;
+                };
+                if !pool.dispatch(
+                    handler.clone(),
+                    acl.clone(),
+                    message.window,
+                    message.body,
+                ) {
                     eprintln!("rattler: worker pool closed, ipc message dropped");
                 }
             })
@@ -320,9 +343,15 @@ fn validate_window_labels(
 }
 
 /// The dev server URL: the runtime env `rattler dev` sets wins over
-/// `build.devUrl`; an empty value counts as unset.
-fn dev_url(env: Option<String>, config: Option<String>) -> Option<String> {
+/// `build.devUrl`; an empty value counts as unset. Only a debug build uses
+/// it (`debug`): a release binary never loads (or trusts) a dev origin.
+fn dev_url_from(env: Option<String>, config: Option<String>) -> Option<String> {
     env.or(config).filter(|url| !url.is_empty())
+}
+
+/// The dev server URL to actually load: [`dev_url_from`], gated on `debug`.
+fn dev_url(configured: Option<String>, debug: bool) -> Option<String> {
+    configured.filter(|_| debug)
 }
 
 /// The initial webview URL: the dev server when one is configured, else
@@ -333,21 +362,20 @@ fn webview_url(dev_url: Option<&str>) -> String {
         .map_or_else(|| "rattler://localhost/".to_string(), str::to_owned)
 }
 
-/// `http://localhost:5173/app` -> `http://localhost:5173`; `None` when `url`
-/// has no scheme. The origin is what IPC messages from the page carry.
-fn origin_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split('/').next().unwrap_or(rest);
-    Some(format!("{scheme}://{authority}"))
-}
+/// The origin the embedded app is served from.
+const APP_ORIGIN: &str = "rattler://localhost";
 
-/// Whether `uri` may talk over the bridge: the app protocol, or the dev
-/// server origin when one is configured.
+/// Whether `uri` may talk over the bridge: the app's own origin exactly
+/// (any case), or the dev server origin when one is configured. The
+/// origins are compared whole: a bare `rattler:` prefix is not trusted.
 fn trusted_origin(uri: &str, dev_origin: Option<&str>) -> bool {
-    if uri.starts_with("rattler:") {
-        return true;
-    }
-    dev_origin.is_some_and(|origin| uri == origin || uri.starts_with(&format!("{origin}/")))
+    let origin = rattler_runtime::origin_of(uri);
+    let matches = |allowed: &str| {
+        origin
+            .as_deref()
+            .is_some_and(|origin| origin.eq_ignore_ascii_case(allowed))
+    };
+    matches(APP_ORIGIN) || dev_origin.is_some_and(matches)
 }
 
 /// The webview of `window`, if that window is open.
@@ -433,31 +461,44 @@ mod tests {
     fn env_dev_url_wins_over_config() {
         let env = Some("http://localhost:5173".to_string());
         let config = Some("http://localhost:4000".to_string());
-        assert_eq!(dev_url(env.clone(), config).as_deref(), Some("http://localhost:5173"));
-        assert_eq!(dev_url(None, Some("http://localhost:4000".into())).as_deref(), Some("http://localhost:4000"));
-        assert_eq!(dev_url(None, None), None);
-        assert_eq!(dev_url(Some(String::new()), None), None);
-    }
-
-    #[test]
-    fn dev_origin_is_the_scheme_and_authority() {
         assert_eq!(
-            origin_of("http://localhost:5173/app?x=1").as_deref(),
+            dev_url_from(env.clone(), config).as_deref(),
             Some("http://localhost:5173")
         );
-        assert_eq!(origin_of("rattler://localhost/index.html").as_deref(), Some("rattler://localhost"));
-        assert_eq!(origin_of("nonsense"), None);
+        assert_eq!(
+            dev_url_from(None, Some("http://localhost:4000".into())).as_deref(),
+            Some("http://localhost:4000")
+        );
+        assert_eq!(dev_url_from(None, None), None);
+        assert_eq!(dev_url_from(Some(String::new()), None), None);
     }
 
     #[test]
-    fn bridge_trusts_app_protocol_and_configured_dev_origin() {
+    fn dev_url_is_ignored_in_release() {
+        let configured = Some("http://localhost:5173".to_string());
+        assert_eq!(dev_url(configured.clone(), true).as_deref(), Some("http://localhost:5173"));
+        assert_eq!(dev_url(configured, false), None);
+        assert_eq!(dev_url(None, true), None);
+    }
+
+    #[test]
+    fn bridge_trusts_app_origin_and_configured_dev_origin() {
         let dev = Some("http://localhost:5173");
+        // The app origin, exactly, in any case.
         assert!(trusted_origin("rattler://localhost/index.html", dev));
+        assert!(trusted_origin("RATTLER://LOCALHOST/index.html", None));
+        assert!(trusted_origin("rattler://localhost/", None));
+        // A bare scheme prefix is not an origin.
+        assert!(!trusted_origin("rattler:evil", None));
+        assert!(!trusted_origin("rattler:/x", None));
+        assert!(!trusted_origin("rattler://evil/index.html", None));
+        // The dev origin matches exactly, path or not.
         assert!(trusted_origin("http://localhost:5173/", dev));
         assert!(trusted_origin("http://localhost:5173", dev));
         assert!(!trusted_origin("http://localhost:51730/", dev));
+        assert!(!trusted_origin("http://localhost:5173.evil.com/", dev));
         assert!(!trusted_origin("https://example.com/", dev));
-        // Production: only the app protocol.
+        // Production: only the app origin.
         assert!(!trusted_origin("http://localhost:5173/", None));
     }
 

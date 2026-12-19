@@ -211,12 +211,29 @@ impl WorkerPool {
             .map(|_| {
                 let receiver = Arc::clone(&receiver);
                 thread::spawn(move || loop {
-                    let command = match receiver.lock().expect("worker queue lock").recv() {
+                    // The lock guard is a temporary of this statement, so it is
+                    // dropped before the job runs: a job never holds the queue
+                    // lock, and a panicking one cannot poison it.
+                    let command = receiver.lock().expect("worker queue lock").recv();
+                    let command = match command {
                         Ok(command) => command,
                         Err(_) => return,
                     };
                     match command {
-                        Command::Run(job) => job(),
+                        // A panicking command must not kill its worker and
+                        // permanently shrink the pool.
+                        Command::Run(job) => {
+                            if let Err(payload) = std::panic::catch_unwind(
+                                std::panic::AssertUnwindSafe(job),
+                            ) {
+                                let message = payload
+                                    .downcast_ref::<&str>()
+                                    .map(|s| s.to_string())
+                                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                                    .unwrap_or_else(|| "non-string panic payload".into());
+                                eprintln!("rattler: command panicked: {message}");
+                            }
+                        }
                         Command::Stop => return,
                     }
                 })
@@ -550,6 +567,18 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("dropping the pool with a live SubmitHandle deadlocked");
         joiner.join().unwrap();
+    }
+
+    #[test]
+    fn panicking_job_does_not_stop_later_jobs() {
+        let pool = WorkerPool::new(1, |_, _| {});
+        let (done, finished) = mpsc::channel();
+        assert!(pool.submit(|| panic!("boom")));
+        assert!(pool.submit(move || done.send(()).unwrap()));
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a panicking job killed its worker");
+        pool.shutdown();
     }
 
     #[test]
