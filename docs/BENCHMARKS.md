@@ -34,6 +34,10 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 
 ## Caveats
 
+- **RSS scope.** RattleKit's ~71 MB is the host process, checked on 2026-12-19 (`ps -axo pid,ppid,rss,comm` while
+  the app was up): WKWebView runs its content process inside the host process on this macOS version, so no
+  helper process was missed. Tauri's ~150 MB was likewise read from a single PID; Electron's ~566 MB sums
+  its process tree. A same-OS measurement of all three would be the fair comparison.
 - **Cross-OS comparison.** RattleKit runs natively on macOS (WKWebView). Tauri and Electron ran on Linux arm64
   in containers (WebKitGTK 4.1, Chromium). Same machine and CPU class, different OS and webview.
   Tauri and Electron binaries for macOS were not built here.
