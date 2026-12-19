@@ -113,6 +113,11 @@ pub struct WindowConfig {
     pub min_width: Option<u32>,
     #[serde(default)]
     pub min_height: Option<u32>,
+    /// Page this window loads: a path relative to `frontendDist`, or an
+    /// absolute URL on an allowed origin (the dev server). `None` loads the
+    /// app's own URL.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 fn default_label() -> String {
@@ -145,6 +150,7 @@ impl Default for WindowConfig {
             resizable: default_resizable(),
             min_width: None,
             min_height: None,
+            url: None,
         }
     }
 }
@@ -193,6 +199,7 @@ mod tests {
         assert_eq!((w.width, w.height), (800, 600));
         assert!(w.resizable);
         assert_eq!((w.min_width, w.min_height), (None, None));
+        assert_eq!(w.url, None);
     }
 
     #[test]
@@ -200,6 +207,12 @@ mod tests {
         let w: WindowConfig =
             serde_json::from_str(r#"{"minWidth": 640, "minHeight": 420}"#).unwrap();
         assert_eq!((w.min_width, w.min_height), (Some(640), Some(420)));
+    }
+
+    #[test]
+    fn window_url_parses() {
+        let w: WindowConfig = serde_json::from_str(r#"{"url": "settings.html"}"#).unwrap();
+        assert_eq!(w.url.as_deref(), Some("settings.html"));
     }
 
     #[test]

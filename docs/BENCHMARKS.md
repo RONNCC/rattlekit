@@ -58,7 +58,7 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 | IPC echo, small payload | 1.42 µs |
 | IPC echo, 500-item payload | 258 µs |
 | IPC malformed message | 484 ns |
-| ACL allow hit (glob window) | 24.4 ns |
+| ACL allow hit (glob window) | 43.8 ns |
 | ACL deny wins | 18.7 ns |
 | ACL miss (default deny) | 22.5 ns |
 | Worker-pool roundtrip, 4 concurrent, 2 workers | 11.1 µs |
@@ -71,8 +71,8 @@ Reading:
 - Asset serving no longer depends on file size: bodies are borrowed (`Cow::Borrowed`) and lookups go through a per-table hash index. Before that, a 2 MB asset cost 121 µs (a full copy per request) and a 120 KB one 2.0 µs; now both are ~0.5 µs, flat.
 - A dev-dir miss costs 10x an embedded miss because it still touches the filesystem; embedded misses are pure in-memory comparisons.
 - IPC cost scales with payload size (JSON parse + re-serialize), not with message count: a small message is ~1.4 µs, so a 60 fps UI exchanging hundreds of messages per second spends well under a millisecond per frame in the host.
-- ACL resolution is tens of nanoseconds even with a glob-matched window and a deny rule, so enforcing it on every invoke is free.
-- Four concurrent roundtrips through the worker pool take **11.1 µs wall time** on 2 workers (thread handoff + response delivery included). This is the batch wall time for four messages, not per-message latency: each message overlaps the others, so dividing it by four would not give a per-message cost. A denied command is cheaper than a full one because it never reaches the handler. More workers is not faster for 4 tiny messages: 4 workers measure 15.7 µs, since oversubscription costs more in handoff than it saves.
+- ACL resolution is tens of nanoseconds even with a glob-matched window and a deny rule, so enforcing it on every invoke is free. The glob-window row moved from 24.4 ns to 43.8 ns because the bench now matches a real glob window (`set*` against `settings`) instead of a literal one.
+- Four concurrent roundtrips through the worker pool take **11.1 µs wall time** on 2 workers (thread handoff included; the deliver closure only sends the response to a channel). This is the batch wall time for four messages, not per-message latency: each message overlaps the others, so dividing it by four would not give a per-message cost. A denied command is cheaper than a full one because it never reaches the handler. More workers is not faster for 4 tiny messages: 4 workers measure 15.7 µs, since oversubscription costs more in handoff than it saves.
 
 ## Takeaways
 

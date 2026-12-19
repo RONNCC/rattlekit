@@ -17,6 +17,8 @@ pub fn build() {
     );
     println!("cargo:rerun-if-changed={}", config_path.display());
 
+    println!("cargo:rerun-if-env-changed=RATTLER_CONFIG");
+
     let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
     let capabilities = config_dir.join("capabilities");
     if capabilities.exists() {

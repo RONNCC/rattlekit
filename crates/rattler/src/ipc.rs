@@ -1,5 +1,6 @@
 //! Command dispatch between frontend and backend.
 
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
@@ -11,6 +12,11 @@ use crate::acl::Acl;
 
 /// Number of worker threads that run commands off the UI thread.
 pub const WORKERS: usize = 2;
+
+/// Most commands the worker queue holds before `submit` starts refusing
+/// them. Bounded so a runaway frontend cannot grow the queue without limit;
+/// a refused message is dropped and logged, never blocked on.
+pub const QUEUE_CAPACITY: usize = 1024;
 
 /// One message from the frontend: `{id, command, payload}`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -117,35 +123,130 @@ pub fn parse_invoke(raw: &str) -> Option<Invoke> {
     serde_json::from_str(raw).ok()
 }
 
-/// Format the host -> JS response: `window.__RATTLER__.resolve(id, ok, payload)`.
+/// The host -> JS response: `window.__RATTLER__.resolve(id, ok, JSON.parse("...")`.
+///
+/// The payload is spliced in as a JSON string literal, parsed on the page. A
+/// bare object literal would let a key like `__proto__` set the object's
+/// prototype instead of being an own key.
 pub fn format_response(id: u32, response: &InvokeResponse) -> String {
-    match response {
-        Ok(payload) => format!("window.__RATTLER__.resolve({id}, true, {payload})"),
-        Err(error) => format!(
-            "window.__RATTLER__.resolve({id}, false, {})",
-            error.to_json()
-        ),
-    }
+    let (ok, payload) = match response {
+        Ok(payload) => (true, payload),
+        Err(error) => (false, &error.to_json()),
+    };
+    format!(
+        "window.__RATTLER__.resolve({id}, {ok}, JSON.parse({}))",
+        js_str(&payload.to_string())
+    )
+}
+
+/// `text` as a quoted JS string literal, safe to splice into a script.
+///
+/// `serde_json` escapes quotes, backslashes, newlines and control characters.
+/// U+2028 and U+2029 are valid in JSON strings but end a line in older JS, so
+/// they are escaped here too.
+pub(crate) fn js_str(text: &str) -> String {
+    Value::String(text.to_owned())
+        .to_string()
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// The `id` of a raw message that is not a valid [`Invoke`], so its promise can
-/// still be settled. Reads only the id field, without building the payload;
-/// `None` if the id is missing or not a `u32`.
+/// still be settled. Reads only the top-level id field, without building the
+/// payload; `None` if the id is missing or not a `u32`.
+///
+/// A small scanner rather than a full parse: a nested `"id"` (inside the
+/// payload, or inside a string) is not a member of the envelope and must not
+/// settle a promise.
 fn raw_id(raw: &str) -> Option<u32> {
-    #[derive(Deserialize)]
-    struct IdOnly {
-        id: Option<u64>,
+    let bytes = raw.as_bytes();
+    let mut i = skip_ws(bytes, 0);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
     }
-    if let Ok(IdOnly { id: Some(id) }) = serde_json::from_str(raw) {
-        return u32::try_from(id).ok();
+    i += 1;
+    loop {
+        i = skip_ws(bytes, i);
+        match bytes.get(i)? {
+            b'}' => return None,
+            b',' => {
+                i += 1;
+                continue;
+            }
+            b'"' => {}
+            _ => return None,
+        }
+        let key_end = skip_string(bytes, i)?;
+        let is_id = &raw[i + 1..key_end - 1] == "id";
+        i = skip_ws(bytes, key_end);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(bytes, i + 1);
+        if is_id {
+            // First top-level `id` wins, even when its value is unusable.
+            let start = i;
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            let id = raw[start..i].parse().ok()?;
+            let next = bytes.get(skip_ws(bytes, i));
+            return matches!(next, Some(b',' | b'}')).then_some(id);
+        }
+        i = skip_value(bytes, i)?;
     }
-    // Truncated or otherwise invalid JSON: find the first numeric `"id"` field
-    // so its promise is still settled. Best effort, and harmless if wrong: the
-    // bridge ignores a response for an id it does not have pending.
-    let rest = raw.split_once("\"id\"").map(|(_, rest)| rest)?;
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
-    let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-    rest[..rest.len() - digits.len()].parse().ok()
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while matches!(bytes.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        i += 1;
+    }
+    i
+}
+
+/// Index just past the `"`-quoted string starting at `i`, escapes included.
+fn skip_string(bytes: &[u8], mut i: usize) -> Option<usize> {
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    loop {
+        match bytes.get(i)? {
+            b'"' => return Some(i + 1),
+            b'\\' => i += 2,
+            _ => i += 1,
+        }
+    }
+}
+
+/// Index of the delimiter ending the JSON value at `i` (a `,` or the closing
+/// `}`/`]` of its container), tracking nested objects and arrays and skipping
+/// strings.
+fn skip_value(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    loop {
+        match bytes.get(i)? {
+            b'"' => {
+                i = skip_string(bytes, i)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                if depth == 0 {
+                    return Some(i);
+                }
+                depth -= 1;
+                i += 1;
+            }
+            b',' if depth == 0 => return Some(i),
+            _ => i += 1,
+        }
+    }
 }
 
 /// The error reply for a message the host cannot dispatch: `None` when the
@@ -153,8 +254,8 @@ fn raw_id(raw: &str) -> Option<u32> {
 fn error_reply(raw: &str, error: &str) -> Option<String> {
     let id = raw_id(raw)?;
     Some(format!(
-        "window.__RATTLER__.resolve({id}, false, {})",
-        serde_json::json!({ "error": error })
+        r#"window.__RATTLER__.resolve({id}, false, JSON.parse({}))"#,
+        js_str(&serde_json::json!({ "error": error }).to_string())
     ))
 }
 
@@ -264,9 +365,11 @@ pub fn dispatch<H: CommandHandler + ?Sized>(
 /// through `deliver` as `(window label, response script)`, so the app can
 /// evaluate it in the webview of the window that sent the message.
 pub struct WorkerPool {
-    sender: Option<mpsc::Sender<Command>>,
+    sender: Option<mpsc::SyncSender<Command>>,
     workers: Vec<thread::JoinHandle<()>>,
     deliver: Arc<Deliver>,
+    /// Commands submitted but not finished yet, read by the exit path.
+    running: Arc<AtomicUsize>,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -287,11 +390,13 @@ impl WorkerPool {
         size: usize,
         deliver: impl Fn(String, String) + Send + Sync + 'static,
     ) -> Self {
-        let (sender, receiver) = mpsc::channel::<Command>();
+        let (sender, receiver) = mpsc::sync_channel::<Command>(QUEUE_CAPACITY);
         let receiver = Arc::new(Mutex::new(receiver));
+        let running = Arc::new(AtomicUsize::new(0));
         let workers = (0..size.max(1))
             .map(|_| {
                 let receiver = Arc::clone(&receiver);
+                let finished = Arc::clone(&running);
                 thread::spawn(move || loop {
                     // The lock guard is a temporary of this statement, so it is
                     // dropped before the job runs: a job never holds the queue
@@ -315,6 +420,7 @@ impl WorkerPool {
                                     .unwrap_or_else(|| "non-string panic payload".into());
                                 eprintln!("rattler: command panicked: {message}");
                             }
+                            finished.fetch_sub(1, AtomicOrdering::SeqCst);
                         }
                         Command::Stop => return,
                     }
@@ -325,13 +431,21 @@ impl WorkerPool {
             sender: Some(sender),
             workers,
             deliver: Arc::new(deliver),
+            running,
         }
     }
 
-    /// Queues `job`. Returns `false` once the pool is shut down.
+    /// Counts every command in flight, shared with the exit path so it can
+    /// report what is still running when the drain times out.
+    pub fn running(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.running)
+    }
+
+    /// Queues `job`. Returns `false` once the pool is shut down or its queue
+    /// is full (see [`QUEUE_CAPACITY`]); a full-queue drop is logged.
     pub fn submit(&self, job: impl FnOnce() + Send + 'static) -> bool {
         match &self.sender {
-            Some(sender) => sender.send(Command::Run(Box::new(job))).is_ok(),
+            Some(sender) => enqueue(sender, Command::Run(Box::new(job)), None, &self.running),
             None => false,
         }
     }
@@ -347,9 +461,18 @@ impl WorkerPool {
             return true;
         }
         let deliver = Arc::clone(&self.deliver);
-        self.submit(move || {
-            dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
-        })
+        let id = raw_id(&raw);
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        enqueue(
+            sender,
+            Command::Run(Box::new(move || {
+                dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
+            })),
+            id,
+            &self.running,
+        )
     }
 
     /// A `'static` copy of [`dispatch`](Self::dispatch) for callbacks that
@@ -359,7 +482,24 @@ impl WorkerPool {
         Some(SubmitHandle {
             sender: self.sender.clone()?,
             deliver: Arc::clone(&self.deliver),
+            running: Arc::clone(&self.running),
         })
+    }
+
+    /// Waits until every queued and running command has finished, at most
+    /// `timeout`. Returns `false` when the timeout expired first; the
+    /// commands still in flight are left running (the pool is not killed).
+    pub fn wait_until_quiet(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut backoff = std::time::Duration::from_millis(1);
+        while self.running.load(AtomicOrdering::SeqCst) > 0 {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(backoff);
+            backoff = (backoff * 2).min(std::time::Duration::from_millis(50));
+        }
+        true
     }
 
     /// Stops accepting jobs and joins the workers.
@@ -445,8 +585,10 @@ impl Drop for PanicReply<'_> {
 /// A `'static` handle that queues raw IPC messages on a pool's workers.
 #[derive(Clone)]
 pub struct SubmitHandle {
-    sender: mpsc::Sender<Command>,
+    sender: mpsc::SyncSender<Command>,
     deliver: Arc<Deliver>,
+    /// Shared in-flight count, so the handle's jobs are drained too.
+    running: Arc<AtomicUsize>,
 }
 
 impl SubmitHandle {
@@ -462,11 +604,45 @@ impl SubmitHandle {
             return true;
         }
         let deliver = Arc::clone(&self.deliver);
-        self.sender
-            .send(Command::Run(Box::new(move || {
+        let id = raw_id(&raw);
+        enqueue(
+            &self.sender,
+            Command::Run(Box::new(move || {
                 dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
-            })))
-            .is_ok()
+            })),
+            id,
+            &self.running,
+        )
+    }
+}
+
+/// Queues `command` without blocking, for the UI thread. Returns `false` when
+/// the pool is gone or the queue is full; a full-queue drop is logged with the
+/// command id when it has one.
+///
+/// A queued command counts as running from here until its worker finishes it,
+/// which is what the exit path waits on.
+fn enqueue(
+    sender: &mpsc::SyncSender<Command>,
+    command: Command,
+    id: Option<u32>,
+    running: &AtomicUsize,
+) -> bool {
+    running.fetch_add(1, AtomicOrdering::SeqCst);
+    match sender.try_send(command) {
+        Ok(()) => true,
+        Err(mpsc::TrySendError::Full(_)) => {
+            match id {
+                Some(id) => eprintln!("rattler: worker queue full, dropping command {id}"),
+                None => eprintln!("rattler: worker queue full, dropping command"),
+            }
+            running.fetch_sub(1, AtomicOrdering::SeqCst);
+            false
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            running.fetch_sub(1, AtomicOrdering::SeqCst);
+            false
+        }
     }
 }
 
@@ -475,6 +651,33 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    // Derived from what parse_invoke may return, not from the inputs I chose:
+    // anything it accepts must survive a format/parse round trip unchanged.
+    #[test]
+    fn parse_invoke_only_returns_round_trippable_invokes() {
+        let fragments = ["{", "}", "\"cmd\"", "\"args\"", ":0", ":4294967295", ":4294967296", "null", "[]", ",", "\\\"", "\\\\", "é", "\\u0000"];
+        let mut inputs: Vec<String> = fragments.iter().map(|f| f.to_string()).collect();
+        for a in fragments {
+            for b in fragments {
+                inputs.push(format!("{a}{b}"));
+            }
+        }
+        for input in inputs {
+            if let Some(invoke) = parse_invoke(&input) {
+                let round = json!({
+                    "id": invoke.id(),
+                    "command": invoke.command(),
+                    "payload": invoke.payload(),
+                })
+                .to_string();
+                let again = parse_invoke(&round).expect("a parsed invoke must re-parse");
+                assert_eq!(again.id(), invoke.id(), "{input:?}");
+                assert_eq!(again.command(), invoke.command(), "{input:?}");
+                assert_eq!(again.payload(), invoke.payload(), "{input:?}");
+            }
+        }
+    }
     use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
 
@@ -525,11 +728,33 @@ mod tests {
     fn formats_response_with_id_7() {
         assert_eq!(
             format_response(7, &Ok(json!({"ok": true}))),
-            r#"window.__RATTLER__.resolve(7, true, {"ok":true})"#
+            r#"window.__RATTLER__.resolve(7, true, JSON.parse("{\"ok\":true}"))"#
         );
         assert_eq!(
             format_response(7, &Err(InvokeError::Denied)),
-            r#"window.__RATTLER__.resolve(7, false, {"error":"command not allowed"})"#
+            r#"window.__RATTLER__.resolve(7, false, JSON.parse("{\"error\":\"command not allowed\"}"))"#
+        );
+    }
+
+    #[test]
+    fn proto_payload_is_parsed_not_spliced() {
+        // As an object literal, `__proto__` would set the object's prototype.
+        let payload = json!({"__proto__": {"polluted": true}});
+        let script = format_response(3, &Ok(payload));
+        assert!(script.contains("JSON.parse("), "{script}");
+        assert_eq!(
+            script,
+            r#"window.__RATTLER__.resolve(3, true, JSON.parse("{\"__proto__\":{\"polluted\":true}}"))"#
+        );
+    }
+
+    #[test]
+    fn payload_is_escaped_as_a_js_string_literal() {
+        // Quotes, a newline and U+2028 must not break out of the literal.
+        let payload = json!({"s": "a\"b\n\u{2028}c"});
+        assert_eq!(
+            format_response(4, &Ok(payload)),
+            r#"window.__RATTLER__.resolve(4, true, JSON.parse("{\"s\":\"a\\\"b\\n\u2028c\"}"))"#
         );
     }
 
@@ -544,15 +769,16 @@ mod tests {
         // serde_json without `preserve_order` sorts object keys.
         assert_eq!(
             script,
-            r#"window.__RATTLER__.resolve(9, false, {"code":"NOTE_MISSING","data":{"id":42},"error":"no note 42"})"#
+            r#"window.__RATTLER__.resolve(9, false, JSON.parse("{\"code\":\"NOTE_MISSING\",\"data\":{\"id\":42},\"error\":\"no note 42\"}"))"#
         );
-        // The payload after `false` is valid JSON with every part kept.
-        let payload = script
-            .split_once(", false, ")
-            .and_then(|(_, rest)| rest.strip_suffix(')'))
+        // The literal after `false` decodes to valid JSON with every part kept.
+        let literal = script
+            .split_once(", false, JSON.parse(")
+            .and_then(|(_, rest)| rest.strip_suffix("))"))
             .unwrap();
+        let payload: String = serde_json::from_str(literal).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(payload).unwrap(),
+            serde_json::from_str::<Value>(&payload).unwrap(),
             json!({"error": "no note 42", "code": "NOTE_MISSING", "data": {"id": 42}})
         );
     }
@@ -560,12 +786,12 @@ mod tests {
     #[test]
     fn wrap_command_dispatches() {
         let ok = wrap_command(&handler, Invoke::new(1, "echo", json!("hi")));
-        assert_eq!(ok, r#"window.__RATTLER__.resolve(1, true, "hi")"#);
+        assert_eq!(ok, r#"window.__RATTLER__.resolve(1, true, JSON.parse("\"hi\""))"#);
 
         let err = wrap_command(&handler, Invoke::new(1, "missing", Value::Null));
         assert_eq!(
             err,
-            r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
+            r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
         );
     }
 
@@ -574,7 +800,7 @@ mod tests {
         assert_eq!(handle_raw(&handler, "nope"), None);
         assert_eq!(
             handle_raw(&handler, r#"{"id":2,"command":"echo","payload":null}"#).as_deref(),
-            Some("window.__RATTLER__.resolve(2, true, null)")
+            Some(r#"window.__RATTLER__.resolve(2, true, JSON.parse("null"))"#)
         );
     }
 
@@ -584,11 +810,11 @@ mod tests {
         // promise instead of leaving it pending.
         assert_eq!(
             handle_raw(&handler, r##"{"id":4,"command":"echo","payload":#}"##).as_deref(),
-            Some(r#"window.__RATTLER__.resolve(4, false, {"error":"invalid message"})"#)
+            Some(r#"window.__RATTLER__.resolve(4, false, JSON.parse("{\"error\":\"invalid message\"}"))"#)
         );
         assert_eq!(
             dispatch(&handler, &Acl::default(), "main", r#"{"id":5,"command":"echo"}"#).as_deref(),
-            Some(r#"window.__RATTLER__.resolve(5, false, {"error":"invalid message"})"#)
+            Some(r#"window.__RATTLER__.resolve(5, false, JSON.parse("{\"error\":\"invalid message\"}"))"#)
         );
     }
 
@@ -611,7 +837,7 @@ mod tests {
         assert!(raw.len() > MAX_MESSAGE_BYTES);
         assert_eq!(
             dispatch(&handler, &Acl::default(), "main", &raw).as_deref(),
-            Some(r#"window.__RATTLER__.resolve(6, false, {"error":"message too large"})"#)
+            Some(r#"window.__RATTLER__.resolve(6, false, JSON.parse("{\"error\":\"message too large\"}"))"#)
         );
 
         // The bound is on bytes, so exactly the limit still goes through.
@@ -638,7 +864,7 @@ mod tests {
         assert!(pool.dispatch(Arc::new(handler as fn(Invoke) -> InvokeResponse), Arc::new(Acl::default()), "main".into(), raw));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5)).expect("no reply for an oversized message"),
-            r#"window.__RATTLER__.resolve(9, false, {"error":"message too large"})"#
+            r#"window.__RATTLER__.resolve(9, false, JSON.parse("{\"error\":\"message too large\"}"))"#
         );
         pool.shutdown();
     }
@@ -656,7 +882,7 @@ mod tests {
 
         assert_eq!(
             dispatch(&counting, &acl, "main", raw).unwrap(),
-            r#"window.__RATTLER__.resolve(1, true, "hi")"#
+            r#"window.__RATTLER__.resolve(1, true, JSON.parse("\"hi\""))"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
@@ -664,13 +890,13 @@ mod tests {
         // and answered exactly like an unknown command.
         assert_eq!(
             dispatch(&counting, &acl, "settings", raw).unwrap(),
-            r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
+            r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
         );
         // The command itself is not allowed even in "main".
         assert_eq!(
             dispatch(&counting, &acl, "main", r#"{"id":2,"command":"other","payload":null}"#)
                 .unwrap(),
-            r#"window.__RATTLER__.resolve(2, false, {"error":"command not found"})"#
+            r#"window.__RATTLER__.resolve(2, false, JSON.parse("{\"error\":\"command not found\"}"))"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
@@ -686,7 +912,7 @@ mod tests {
         assert_eq!(
             dispatch(&counting, &Acl::default(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
                 .unwrap(),
-            r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
+            r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -735,7 +961,7 @@ mod tests {
         }
         assert_eq!(
             delivered.lock().unwrap().as_slice(),
-            [r#"window.__RATTLER__.resolve(5, true, 1)"#]
+            [r#"window.__RATTLER__.resolve(5, true, JSON.parse("1"))"#]
         );
         pool.shutdown();
     }
@@ -800,7 +1026,7 @@ mod tests {
         let reply = rx.recv_timeout(Duration::from_secs(5)).expect("no reply after a panic");
         assert_eq!(
             reply,
-            r#"window.__RATTLER__.resolve(5, false, {"error":"backend error"})"#
+            r#"window.__RATTLER__.resolve(5, false, JSON.parse("{\"error\":\"backend error\"}"))"#
         );
         pool.shutdown();
     }
@@ -811,5 +1037,105 @@ mod tests {
         assert!(pool.submit(|| {}));
         pool.stop();
         assert!(!pool.submit(|| {}));
+    }
+
+    #[test]
+    fn raw_id_reads_only_the_top_level_id() {
+        // A nested id is not the envelope's: the second one settles it.
+        assert_eq!(raw_id(r#"{"payload":{"id":1},"id":2}"#), Some(2));
+        assert_eq!(raw_id(r#"{"id":7}"#), Some(7));
+        assert_eq!(raw_id(r#"{"id": 7"#), None);
+        // An id inside a string is not a member.
+        assert_eq!(raw_id(r#"{"a":"\"id\":9","id":3}"#), Some(3));
+        // Arrays and escaped strings before it are skipped correctly.
+        assert_eq!(raw_id(r#"{"a":["x",{"id":1}] ,"b":"}","id":4}"#), Some(4));
+        assert_eq!(raw_id(r#"{"payload":{"id":1},"id":"2"}"#), None);
+        assert_eq!(raw_id(r#"{"id":4294967296}"#), None);
+        assert_eq!(raw_id("not json"), None);
+    }
+
+    #[test]
+    fn worker_pool_refuses_jobs_when_the_queue_is_full() {
+        let pool = WorkerPool::new(1, |_, _| {});
+        // Hold the only worker so the queue cannot drain while we fill it.
+        let release = Arc::new(Barrier::new(2));
+        let blocked = Arc::clone(&release);
+        let (started_tx, started) = mpsc::channel();
+        assert!(pool.submit(move || {
+            started_tx.send(()).unwrap();
+            blocked.wait();
+        }));
+        // Only with the worker busy is the queue's capacity the full bound.
+        started.recv().unwrap();
+
+        // Exactly QUEUE_CAPACITY jobs fit; the next one is refused, not
+        // blocked on. Release first so a wrong count cannot deadlock.
+        let mut accepted = 0usize;
+        for _ in 0..QUEUE_CAPACITY {
+            accepted += usize::from(pool.submit(|| {}));
+        }
+        let refused = pool.submit(|| {});
+        release.wait();
+        pool.shutdown();
+        assert_eq!(accepted, QUEUE_CAPACITY);
+        assert!(!refused);
+    }
+
+    #[test]
+    fn worker_pool_runs_as_many_commands_at_once_as_its_size() {
+        // Four jobs each hold until all five parties (four workers + test)
+        // arrive: only a pool of at least four workers gets there.
+        let all = Arc::new(Barrier::new(5));
+        let pool = WorkerPool::new(4, |_, _| {});
+        for _ in 0..4 {
+            let all = Arc::clone(&all);
+            assert!(pool.submit(move || {
+                all.wait();
+            }));
+        }
+        all.wait();
+        pool.shutdown();
+    }
+
+    #[test]
+    fn wait_until_quiet_waits_for_a_slow_command() {
+        let pool = WorkerPool::new(1, |_, _| {});
+        let (started, start) = mpsc::channel();
+        let (release, go) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        assert!(pool.submit(move || {
+            started.send(()).unwrap();
+            go.recv().unwrap();
+            done.send(()).unwrap();
+        }));
+        start.recv_timeout(Duration::from_secs(5)).expect("job never started");
+        // Still running: the drain must not report quiet.
+        let running = pool.running();
+        assert_eq!(running.load(AtomicOrdering::SeqCst), 1);
+        assert!(!pool.wait_until_quiet(Duration::from_millis(20)));
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(5)).expect("job never finished");
+        assert!(pool.wait_until_quiet(Duration::from_secs(5)));
+        assert_eq!(running.load(AtomicOrdering::SeqCst), 0);
+        pool.shutdown();
+    }
+
+    #[test]
+    fn wait_until_quiet_times_out_on_a_stuck_command() {
+        let pool = WorkerPool::new(1, |_, _| {});
+        // The job parks on a channel nobody ever sends to: it never returns.
+        let (_release, stuck) = mpsc::channel::<()>();
+        let running = pool.running();
+        assert!(pool.submit(move || {
+            let _ = stuck.recv();
+        }));
+        let start = Instant::now();
+        assert!(!pool.wait_until_quiet(Duration::from_millis(50)));
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        // Still counted as running, which is what the exit path reports.
+        assert_eq!(running.load(AtomicOrdering::SeqCst), 1);
+        // Dropping the pool would join the stuck worker forever; the exit
+        // path leaks it for the same reason.
+        std::mem::forget(pool);
     }
 }

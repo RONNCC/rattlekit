@@ -1,6 +1,6 @@
 # hello
 
-The smallest Rattler app: one `greet` command and one `tick` event.
+The smallest Rattler app: one `greet` command.
 
 ```
 hello/
@@ -20,15 +20,19 @@ RATTLER_CONFIG=../rattler.json cargo run
 
 A window opens. Clicking **greet** calls `invoke("greet", { name: "world" })`.
 
-Without a linked backend, `greet` returns the ABI fallback error
-(`no backend linked`), and the page shows it.
+`greet` is a Rust command in `host/src/main.rs`: it replies
+`{"message":"Hello, world!"}`, reading the greeting prefix from state
+registered with `Builder::manage`.
 
-With the Rattle toolchain, `backend/src/main.rt` is compiled to a static
-library and linked into the host, so `greet` replies
-`{"message":"Hello, world!"}` and emits a `tick` event the page listens for.
+`backend/src/main.rt` is the same command written for the Rattle backend. It
+only builds with the Rattle toolchain, and the C ABI is not wired into the
+default IPC path: the Rust host does not link it.
+
 The host reads `RATTLER_CONFIG`, falling back to `rattler.json` in its own
 directory, so point it at the app root config as above.
 
 ## Permissions
 
-`rattler.json` references `capabilities/default.json` (`"capabilities": ["default"]`), which allows `allow-greet` and `core:default` (listen/emit) for the `main` window. Anything else is denied.
+`rattler.json` references `capabilities/default.json` (`"capabilities": ["default"]`), which allows `allow-greet` for the `main` window. Anything else is denied.
+
+`core:default` is also listed there, but it grants nothing today: `listen` and `emit` are implemented in the bridge JS, not as host commands (`CORE_DEFAULT_COMMANDS` is empty).

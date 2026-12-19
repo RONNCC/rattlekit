@@ -112,9 +112,9 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 /// The generated code names `::rattler`, `::serde`, `::serde_json`, and
 /// `::std`, so the crate using it must depend on all four: `rattler`,
 /// `serde` (with the `derive` feature, for the multi-argument payload
-/// struct), `serde_json`, and `thiserror` (whose `Error` trait `E` must
-/// implement through `Display`). No re-exports are provided; add them to
-/// your own `Cargo.toml`.
+/// struct), `serde_json`, and `std`. `E` only needs `Display` and
+/// `Serialize`. No re-exports are provided; add them to your own
+/// `Cargo.toml`.
 #[proc_macro_attribute]
 pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand_command(attr.into(), item.into())
@@ -459,9 +459,15 @@ fn capabilities(config_path: &Path, config: &Config) -> syn::Result<TokenStream2
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        // symlink_metadata: a symlinked dir (or a cycle) is skipped, not followed.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // Dotfiles (.DS_Store and friends) and sourcemaps are build noise.
+        if name.starts_with('.') || name.ends_with(".map") {
+            continue;
+        }
         let meta = std::fs::symlink_metadata(&path)?;
-        if meta.is_dir() {
+        if meta.file_type().is_symlink() {
+            println!("cargo:warning=skipping symlink {}", path.display());
+        } else if meta.is_dir() {
             walk(root, &path, out)?;
         } else if meta.is_file() {
             let rel = path

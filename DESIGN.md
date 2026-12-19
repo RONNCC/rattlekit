@@ -40,7 +40,7 @@ Small hosts (pywebview, Neutralino, Wails) converge on: static asset server + on
 }
 ```
 
-Defaults: `productName` = crate name, `version` = crate version, `identifier` required, all windows fields optional (label "main", 800x600, resizable), `security.csp` null = builtin strict policy, `security.capabilities` empty = load `capabilities/*.json` if present else allow nothing.
+Defaults: `productName` = crate name, `version` = crate version, `identifier` required, all windows fields optional (label "main", 800x600, resizable), `security.csp` null = builtin strict policy, `security.capabilities` empty = no capability is loaded, so every command is denied.
 
 ### Capability file (`capabilities/default.json`)
 
@@ -63,7 +63,7 @@ Backend exports `rattler_app_init`, `rattler_app_shutdown`, `rattler_dispatch` (
 
 ## What 0.0.1 deliberately does NOT have
 
-Multi-window IPC addressing, remote origins, scope validation, JSON5/TOML config, dev server, file watcher/HMR, bundling/installers, tray/menus/dialogs, mobile, updater, plugins, TS type generation. Each is P1/P2. No dev HTTP server: assets always go through the custom protocol.
+Remote origins, scope validation, JSON5/TOML config, dev server, file watcher/HMR, bundling/installers, tray/menus/dialogs, mobile, updater, plugins, TS type generation. Each is P1/P2. No dev HTTP server: assets always go through the custom protocol.
 
 ## Platform support
 

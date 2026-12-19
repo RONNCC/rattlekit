@@ -61,16 +61,17 @@ fn ipc_roundtrip_through_app() {
     let response = handle_raw(app.invoke_handler(), raw).unwrap();
     assert_eq!(
         response,
-        r#"window.__RATTLER__.resolve(7, true, {"nested":[1,"two"]})"#
+        r#"window.__RATTLER__.resolve(7, true, JSON.parse("{\"nested\":[1,\"two\"]}"))"#
     );
 
     // The response script is JS with a JSON payload: the payload parses back.
     let payload = response
-        .split_once(", true, ")
-        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .split_once(", true, JSON.parse(")
+        .and_then(|(_, rest)| rest.strip_suffix("))"))
         .unwrap();
+    let payload: String = serde_json::from_str(payload).unwrap();
     assert_eq!(
-        serde_json::from_str::<Value>(payload).unwrap(),
+        serde_json::from_str::<Value>(&payload).unwrap(),
         json!({"nested": [1, "two"]})
     );
 
@@ -81,7 +82,7 @@ fn ipc_roundtrip_through_app() {
     .unwrap();
     assert_eq!(
         err,
-        r#"window.__RATTLER__.resolve(8, false, {"error":"backend error"})"#
+        r#"window.__RATTLER__.resolve(8, false, JSON.parse("{\"error\":\"backend error\"}"))"#
     );
 
     let missing = handle_raw(
@@ -91,7 +92,7 @@ fn ipc_roundtrip_through_app() {
     .unwrap();
     assert_eq!(
         missing,
-        r#"window.__RATTLER__.resolve(9, false, {"error":"command not found"})"#
+        r#"window.__RATTLER__.resolve(9, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
 
     // Malformed envelopes get no response, unless they name an id: then the
@@ -99,7 +100,7 @@ fn ipc_roundtrip_through_app() {
     assert_eq!(handle_raw(app.invoke_handler(), "{not json"), None);
     assert_eq!(
         handle_raw(app.invoke_handler(), r#"{"id":1,"command":"echo"}"#).unwrap(),
-        r#"window.__RATTLER__.resolve(1, false, {"error":"invalid message"})"#
+        r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"invalid message\"}"))"#
     );
 
     // Oversized messages are rejected the same way.
@@ -109,7 +110,7 @@ fn ipc_roundtrip_through_app() {
     );
     assert_eq!(
         handle_raw(app.invoke_handler(), &oversized).unwrap(),
-        r#"window.__RATTLER__.resolve(10, false, {"error":"message too large"})"#
+        r#"window.__RATTLER__.resolve(10, false, JSON.parse("{\"error\":\"message too large\"}"))"#
     );
     std::fs::remove_dir_all(&caps).unwrap();
 }
@@ -120,7 +121,7 @@ fn default_handler_denies_everything() {
     let raw = r#"{"id":1,"command":"anything","payload":null}"#;
     assert_eq!(
         handle_raw(app.invoke_handler(), raw).unwrap(),
-        r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
+        r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
 }
 
@@ -142,7 +143,7 @@ fn acl_denies_a_command_before_it_reaches_the_handler() {
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"echo","payload":1}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(1, true, 1)"#
+        r#"window.__RATTLER__.resolve(1, true, JSON.parse("1"))"#
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
@@ -150,13 +151,13 @@ fn acl_denies_a_command_before_it_reaches_the_handler() {
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":2,"command":"fail","payload":null}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(2, false, {"error":"command not found"})"#
+        r#"window.__RATTLER__.resolve(2, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
     // Listed, but for another window: denied without running the handler.
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "hud", r#"{"id":3,"command":"echo","payload":1}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(3, false, {"error":"command not found"})"#
+        r#"window.__RATTLER__.resolve(3, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -171,7 +172,7 @@ fn builder_without_capabilities_allows_nothing() {
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
+        r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
 }
 
@@ -197,6 +198,6 @@ fn managed_state_is_reachable_from_a_command() {
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"read","payload":null}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(1, true, {"message":"hello from state"})"#
+        r#"window.__RATTLER__.resolve(1, true, JSON.parse("{\"message\":\"hello from state\"}"))"#
     );
 }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use rattler_config::config::Config;
 
 #[cfg(feature = "wry")]
-use rattler_runtime::{RuntimeHandle, WindowId};
+use rattler_runtime::{RuntimeHandle, WindowAttributes, WindowId};
 use rattler_runtime::WebviewId;
 
 use crate::acl::Acl;
@@ -86,6 +86,11 @@ pub struct App {
     asset_resolver: AssetResolver,
     manager: Arc<Manager>,
     acl: Acl,
+    workers: usize,
+    #[cfg(feature = "wry")]
+    on_setup: Vec<Arc<dyn Fn(&AppHandle) + Send + Sync>>,
+    #[cfg(feature = "wry")]
+    on_exit: Vec<Arc<dyn Fn(&Manager) + Send + Sync>>,
 }
 
 impl App {
@@ -95,6 +100,7 @@ impl App {
         asset_resolver: AssetResolver,
         acl: Acl,
         manager: Manager,
+        workers: usize,
     ) -> Self {
         let Context {
             config, assets: _, ..
@@ -105,7 +111,24 @@ impl App {
             asset_resolver,
             manager: Arc::new(manager),
             acl,
+            workers,
+            #[cfg(feature = "wry")]
+            on_setup: Vec::new(),
+            #[cfg(feature = "wry")]
+            on_exit: Vec::new(),
         }
+    }
+
+    /// Installs the lifecycle hooks, run in registration order.
+    #[cfg(feature = "wry")]
+    pub(crate) fn with_hooks(
+        mut self,
+        on_setup: Vec<Arc<dyn Fn(&AppHandle) + Send + Sync>>,
+        on_exit: Vec<Arc<dyn Fn(&Manager) + Send + Sync>>,
+    ) -> Self {
+        self.on_setup = on_setup;
+        self.on_exit = on_exit;
+        self
     }
 
     pub fn config(&self) -> &Config {
@@ -149,7 +172,6 @@ impl App {
     fn run_wry(self) -> Result<(), Error> {
         use rattler_runtime::{
             AssetRequest as RuntimeRequest, CustomProtocol, Runtime as _, WebviewAttributes,
-            WindowAttributes,
         };
         use rattler_runtime_wry::WryRuntime;
 
@@ -159,6 +181,9 @@ impl App {
             asset_resolver,
             manager,
             acl,
+            workers,
+            on_setup,
+            on_exit,
         } = self;
         // `rattler dev` exports the dev server URL; `build.devUrl` is the
         // fallback, and the embedded assets are used when neither is set.
@@ -197,7 +222,9 @@ impl App {
         let window_ids: Arc<Mutex<HashMap<String, WindowId>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
-        let runtime = WryRuntime::new().track_webviews(Arc::clone(&webviews));
+        let runtime = WryRuntime::new()
+            .track_webviews(Arc::clone(&webviews))
+            .track_windows(Arc::clone(&window_ids));
         let window_handle = runtime.handle();
         let wry = runtime.wry_handle();
         // Registered before the loop starts, so a command dispatched from
@@ -206,6 +233,14 @@ impl App {
             handle: window_handle,
             windows: Arc::clone(&window_ids),
         });
+        // Setup hooks see the same handle commands get, before any window
+        // exists, so they can adjust what the loop opens.
+        if !on_setup.is_empty() {
+            let app_handle = manager.state::<AppHandle>();
+            for hook in &on_setup {
+                hook(&app_handle);
+            }
+        }
 
         let assets_config = Arc::clone(&config);
         let assets_resolver = Arc::clone(&resolver);
@@ -222,7 +257,7 @@ impl App {
             let webviews = Arc::clone(&webviews);
             crate::event::set_emitter(Box::new(move |event: &crate::event::Event| {
                 let script = event.to_js();
-                let mut map = webviews.lock().expect("webview map lock");
+                let mut map = lock_or_recover(&webviews);
                 match event.target() {
                     crate::event::EventTarget::Any => {
                         if delivered(
@@ -249,12 +284,12 @@ impl App {
             }));
         }
 
-        let pool = ipc::WorkerPool::new(ipc::WORKERS, {
+        let pool = ipc::WorkerPool::new(workers, {
             let wry = wry.clone();
             let webviews = Arc::clone(&webviews);
             move |window: String, script: String| {
                 // Runs on a worker: post the script to the UI thread.
-                let mut map = webviews.lock().expect("webview map lock");
+                let mut map = lock_or_recover(&webviews);
                 match webview_for(&map, &window) {
                     Some(webview) => {
                         if let Err(error) = wry.evaluate_script(webview, &script) {
@@ -275,8 +310,14 @@ impl App {
         // The dev server (if any) is the only other origin the bridge
         // trusts: `rattler dev` loads the frontend from it.
         let dev_origin: Option<String> = dev_url.as_deref().and_then(rattler_runtime::origin_of);
-        // Empty in production, so the webview may only navigate to the app.
-        let allowed_origins: Vec<String> = dev_origin.iter().cloned().collect();
+        // The app's own origin always, plus the dev server when configured:
+        // navigation is limited to these.
+        let mut allowed_origins: Vec<String> =
+            app_origins().iter().map(|origin| (*origin).to_string()).collect();
+        allowed_origins.extend(dev_origin.iter().cloned());
+        // Kept for per-window URLs: the ipc handler below takes ownership.
+        let dev_origin_for_url = dev_origin.clone();
+        let dev_origin_for_ipc = dev_origin_for_url.clone();
         let ipc_handler = {
             let handler: Arc<dyn CommandHandler + Send + Sync> = handler;
             let acl = Arc::clone(&acl);
@@ -289,7 +330,7 @@ impl App {
             Box::new(move |message: rattler_runtime::IpcMessage| {
                 // Only the app's own pages may talk over the bridge; a
                 // navigated page keeps the injected IPC object otherwise.
-                if !trusted_origin(&message.uri, dev_origin.as_deref()) {
+                if !trusted_origin(&message.uri, dev_origin_for_ipc.as_deref()) {
                     eprintln!("rattler: ipc message from foreign origin {:?} dropped", message.uri);
                     return;
                 }
@@ -307,15 +348,30 @@ impl App {
             })
         };
 
-        // Every window gets the same bridge, IPC handler and protocol.
+        // Every window gets the same bridge, IPC handler and protocol; only
+        // its URL and the label the bridge reports differ.
         let initial_url = webview_url(dev_url.as_deref());
-        let webview_attrs = move || WebviewAttributes {
-            url: initial_url.clone(),
-            initialization_script: vec![assets::BRIDGE_JS.into()],
+        let webview_attrs = move |window: &rattler_config::config::WindowConfig| WebviewAttributes {
+            url: window_url(window.url.as_deref(), dev_origin_for_url.as_deref())
+                .unwrap_or_else(|| initial_url.clone()),
+            initialization_script: vec![
+                window_script(&window.label),
+                assets::BRIDGE_JS.into(),
+            ],
             ipc_handler: Some(ipc_handler.clone()),
             custom_protocols: vec![protocol.clone()],
             allowed_origins: allowed_origins.clone(),
         };
+
+        // The exit path drains the pool (bounded) and then runs the exit
+        // hooks in registration order, each with the app's state.
+        let exit_manager = Arc::clone(&manager);
+        let on_exit = Box::new(move || {
+            for hook in &on_exit {
+                hook(&exit_manager);
+            }
+        });
+        let runtime = runtime.run_exit(Box::new(PoolDrain(Some(Arc::new(pool)))), on_exit);
 
         let webviews_for_run = Arc::clone(&webviews);
         runtime
@@ -329,19 +385,39 @@ impl App {
                             .with_resizable(window.resizable)
                             .with_min_size(window.min_width, window.min_height),
                     )?;
-                    window_ids
-                        .lock()
-                        .expect("window map lock")
-                        .insert(window.label.clone(), window_id);
-                    let webview_id = handle.create_webview(window_id, webview_attrs())?;
-                    webviews_for_run
-                        .lock()
-                        .expect("webview map lock")
+                    lock_or_recover(&window_ids).insert(window.label.clone(), window_id);
+                    let webview_id = handle.create_webview(window_id, webview_attrs(window))?;
+                    lock_or_recover(&webviews_for_run)
                         .insert(window.label.clone(), webview_id);
                 }
                 Ok(())
             })
             .map_err(Error::from)
+    }
+}
+
+/// The worker pool as the runtime's exit path sees it: waits for the queued
+/// commands, at most the runtime's drain timeout.
+#[cfg(feature = "wry")]
+struct PoolDrain(Option<Arc<ipc::WorkerPool>>);
+
+#[cfg(feature = "wry")]
+impl rattler_runtime::DrainWork for PoolDrain {
+    fn drain(&mut self, timeout: std::time::Duration) -> usize {
+        let Some(pool) = self.0.take() else {
+            return 0;
+        };
+        if pool.wait_until_quiet(timeout) {
+            // Everything finished: dropping the pool stops the idle workers.
+            return 0;
+        }
+        let still_running = pool.running().load(std::sync::atomic::Ordering::SeqCst);
+        // Joining a stuck worker would block the exit forever, and the
+        // process is about to exit, so the pool is leaked instead.
+        // shortcut: leaks the pool on drain timeout, reclaim it if the
+        // runtime ever exits without ending the process.
+        std::mem::forget(pool);
+        still_running
     }
 }
 
@@ -358,9 +434,44 @@ pub struct AppHandle {
 
 #[cfg(feature = "wry")]
 impl AppHandle {
+    /// A handle over the runtime and its window map. The app builds one for
+    /// commands; tests build one to check window creation.
+    pub fn new(
+        handle: RuntimeHandle,
+        windows: Arc<Mutex<HashMap<String, WindowId>>>,
+    ) -> Self {
+        Self { handle, windows }
+    }
+
+    /// Creates a window `label` from `config` and returns its id.
+    ///
+    /// The runtime creates the window on its loop thread, so this returns
+    /// once it is queued or created. Call it from the runtime's thread (a
+    /// command or the `run` callback): it blocks waiting for the loop
+    /// otherwise.
+    pub fn create_window(
+        &self,
+        label: &str,
+        config: &rattler_config::config::WindowConfig,
+    ) -> Result<WindowId, Error> {
+        let id = self.handle.create_window(
+            WindowAttributes::default()
+                .with_label(label)
+                .with_title(config.title.clone())
+                .with_size(config.width, config.height)
+                .with_resizable(config.resizable)
+                .with_min_size(config.min_width, config.min_height),
+        )?;
+        self.windows
+            .lock()
+            .expect("window map lock")
+            .insert(label.to_string(), id);
+        Ok(id)
+    }
+
     /// The window id of `label`, or an error naming the unknown label.
     fn window(&self, label: &str) -> Result<WindowId, Error> {
-        resolve_window(&self.windows.lock().expect("window map lock"), label)
+        resolve_window(&lock_or_recover(&self.windows), label)
     }
 
     /// Changes the title of the window `label`.
@@ -379,14 +490,19 @@ impl AppHandle {
     /// Closes the window `label`, ending the app when it was the last one.
     pub fn close(&self, label: &str) -> Result<(), Error> {
         let id = self.window(label)?;
-        // Drop the label first: the window is going away, so events and
-        // commands must stop finding it even before the loop applies it.
-        self.windows
-            .lock()
-            .expect("window map lock")
-            .remove(label);
-        self.handle.close_window(id).map_err(Error::from)
+        // Only forget the label once the close succeeded: on failure the
+        // window is still there and must stay addressable.
+        self.handle.close_window(id).map_err(Error::from)?;
+        lock_or_recover(&self.windows).remove(label);
+        Ok(())
     }
+}
+
+/// A lock's guard, ignoring poisoning: a panic while holding it leaves the
+/// guarded map consistent, so recovering beats panicking the whole app.
+#[cfg(feature = "wry")]
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The window id of `label` in `windows`, or an error naming the label.
@@ -402,10 +518,10 @@ fn resolve_window(
 }
 
 /// Whether a delivery error means the webview no longer exists. The wry
-/// runtime reports a missing webview as `Webview("unknown webview N")`; any
+/// runtime reports a missing webview as `RuntimeError::UnknownWebview`; any
 /// other error (a script error, GTK failure) is transient for the map.
 fn webview_gone(error: &rattler_runtime::RuntimeError) -> bool {
-    matches!(error, rattler_runtime::RuntimeError::Webview(message) if message.starts_with("unknown webview"))
+    matches!(error, rattler_runtime::RuntimeError::UnknownWebview(_))
 }
 
 /// Delivers to every registered webview, dropping only the ones the runtime
@@ -489,11 +605,86 @@ fn webview_url(dev_url: Option<&str>) -> String {
         .map_or_else(|| "rattler://localhost/".to_string(), str::to_owned)
 }
 
-/// The origin the embedded app is served from.
-const APP_ORIGIN: &str = "rattler://localhost";
+/// Whether `url` is absolute (`scheme://…`), as opposed to a page path
+/// relative to the asset root.
+fn is_absolute_url(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains('/'))
+}
 
-/// Whether `uri` may talk over the bridge: the app's own origin exactly
-/// (any case), or the dev server origin when one is configured. The
+/// Checks a `WindowConfig::url`: an absolute URL needs an authority, and a
+/// relative path must stay inside the asset root (no `..`, empty or drive
+/// segments, and no leading slash, `\` or NUL). The asset handler rejects
+/// these at request time (`assets::sanitize_path`); a window URL is fixed, so
+/// it is rejected up front instead.
+pub(crate) fn validate_window_url(url: &str) -> Result<(), String> {
+    if is_absolute_url(url) {
+        return if rattler_runtime::origin_of(url).is_some() {
+            Ok(())
+        } else {
+            Err("absolute url has no origin".into())
+        };
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    if path.contains(['\\', '\0']) {
+        return Err("url must not contain a backslash or NUL".into());
+    }
+    if path.starts_with('/') {
+        return Err("relative url must not start with '/'".into());
+    }
+    if path.trim_end_matches('/').contains("//") {
+        return Err("relative url must not contain an empty segment".into());
+    }
+    if let Some(segment) = path
+        .split('/')
+        .find(|segment| *segment == ".." || segment.contains(':'))
+    {
+        return Err(format!("segment {segment:?} escapes the asset root"));
+    }
+    Ok(())
+}
+
+/// The URL one window loads, when its `WindowConfig` sets one: a page path
+/// resolves against the app's asset root, and an absolute URL is loaded as
+/// is, but only on an origin the app navigates to (its own or the dev
+/// server). Anything else is refused and the caller keeps the app URL.
+fn window_url(url: Option<&str>, dev_origin: Option<&str>) -> Option<String> {
+    let url = url.filter(|url| !url.is_empty())?;
+    if is_absolute_url(url) {
+        if trusted_origin(url, dev_origin) {
+            return Some(url.to_string());
+        }
+        eprintln!("rattler: ignoring window url {url:?}: origin not allowed");
+        return None;
+    }
+    let path = url.trim_start_matches("./");
+    Some(format!("{}/{}", app_origins()[0], path))
+}
+
+/// The initialization script that tells the bridge which window it runs in.
+/// The label is a JSON string literal, so a quote in it cannot break out of
+/// the script.
+fn window_script(label: &str) -> String {
+    format!(
+        "window.__RATTLER_WINDOW__ = {{ label: {} }};",
+        serde_json::Value::String(label.to_string())
+    )
+}
+
+/// The origins the embedded app is served from. wry serves a custom
+/// protocol as `http://<scheme>.localhost` on Windows and as
+/// `<scheme>://localhost` elsewhere, so this is the one place that knows
+/// the platform's app origin.
+fn app_origins() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["http://rattler.localhost"]
+    } else {
+        &["rattler://localhost"]
+    }
+}
+
+/// Whether `uri` may talk over the bridge: one of the app's own origins
+/// exactly (any case), or the dev server origin when one is configured. The
 /// origins are compared whole: a bare `rattler:` prefix is not trusted.
 fn trusted_origin(uri: &str, dev_origin: Option<&str>) -> bool {
     let origin = rattler_runtime::origin_of(uri);
@@ -502,7 +693,7 @@ fn trusted_origin(uri: &str, dev_origin: Option<&str>) -> bool {
             .as_deref()
             .is_some_and(|origin| origin.eq_ignore_ascii_case(allowed))
     };
-    matches(APP_ORIGIN) || dev_origin.is_some_and(matches)
+    app_origins().iter().any(|origin| matches(origin)) || dev_origin.is_some_and(matches)
 }
 
 /// The webview of `window`, if that window is open.
@@ -551,12 +742,12 @@ mod tests {
             |webview| {
                 seen.push(webview);
                 if webview == WebviewId(1) {
-                    Err("unknown webview")
+                    Err(rattler_runtime::RuntimeError::UnknownWebview(webview))
                 } else {
                     Ok(())
                 }
             },
-            |error: &&str| *error == "unknown webview",
+            webview_gone,
         );
         assert!(ok);
         assert_eq!(seen.len(), 2);
@@ -568,8 +759,8 @@ mod tests {
         map.insert("main".to_string(), WebviewId(0));
         let ok = delivered(
             &mut map,
-            |_| Err::<(), _>("script error"),
-            |error: &&str| *error == "unknown webview",
+            |_| Err::<(), _>(rattler_runtime::RuntimeError::Webview("script error".into())),
+            webview_gone,
         );
         assert!(!ok);
         assert_eq!(map.get("main"), Some(&WebviewId(0)));
@@ -604,12 +795,113 @@ mod tests {
         assert!(!sent);
 
         // A gone webview is pruned; a transient failure keeps the window.
-        let ok = targeted(&mut map, "main", |_| Err::<(), _>("unknown webview"), |e: &&str| *e == "unknown webview");
+        let ok = targeted(
+            &mut map,
+            "main",
+            |webview| Err::<(), _>(rattler_runtime::RuntimeError::UnknownWebview(webview)),
+            webview_gone,
+        );
         assert_eq!(ok, Some(false));
         assert!(!map.contains_key("main"));
-        let ok = targeted(&mut map, "settings", |_| Err::<(), _>("script error"), |e: &&str| *e == "unknown webview");
+        let ok = targeted(
+            &mut map,
+            "settings",
+            |_| Err::<(), _>(rattler_runtime::RuntimeError::Webview("script error".into())),
+            webview_gone,
+        );
         assert_eq!(ok, Some(false));
         assert!(map.contains_key("settings"));
+    }
+
+    #[cfg(feature = "wry")]
+    struct NoopBackend;
+
+    #[cfg(feature = "wry")]
+    impl rattler_runtime::RuntimeBackend for NoopBackend {
+        fn create_window(
+            &self,
+            _attrs: rattler_runtime::WindowAttributes,
+        ) -> Result<WindowId, rattler_runtime::RuntimeError> {
+            Ok(WindowId(0))
+        }
+        fn create_webview(
+            &self,
+            _window: WindowId,
+            _attrs: rattler_runtime::WebviewAttributes,
+        ) -> Result<WebviewId, rattler_runtime::RuntimeError> {
+            Ok(WebviewId(0))
+        }
+        fn set_window_title(
+            &self,
+            _window: WindowId,
+            _title: &str,
+        ) -> Result<(), rattler_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn focus_window(&self, _window: WindowId) {}
+        fn close_window(&self, _window: WindowId) -> Result<(), rattler_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn run_on_main_thread(
+            &self,
+            _f: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), rattler_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn evaluate_script(
+            &self,
+            _webview: WebviewId,
+            _js: &str,
+        ) -> Result<(), rattler_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn event_proxy(&self) -> rattler_runtime::EventProxy {
+            rattler_runtime::EventProxy::new(|_| Ok(()))
+        }
+    }
+
+    #[cfg(feature = "wry")]
+    fn app_handle(windows: HashMap<String, WindowId>) -> AppHandle {
+        AppHandle {
+            handle: RuntimeHandle::new(Arc::new(NoopBackend)),
+            windows: Arc::new(Mutex::new(windows)),
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
+    fn closing_a_window_makes_its_label_unknown() {
+        let handle = app_handle(HashMap::from([("main".to_string(), WindowId(0))]));
+        assert!(handle.focus("main").is_ok());
+        handle.close("main").expect("close");
+        for error in [
+            handle.focus("main").unwrap_err(),
+            handle.set_title("main", "x").unwrap_err(),
+            handle.close("main").unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("main"), "{error}");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
+    fn poisoned_window_map_is_recovered() {
+        let windows = Arc::new(Mutex::new(HashMap::from([(
+            "main".to_string(),
+            WindowId(0),
+        )])));
+        let poisoned = Arc::clone(&windows);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.lock().expect("lock");
+            panic!("poison the window map");
+        })
+        .join();
+        assert!(windows.is_poisoned());
+        let handle = AppHandle {
+            handle: RuntimeHandle::new(Arc::new(NoopBackend)),
+            windows,
+        };
+        assert!(handle.focus("main").is_ok());
     }
 
     #[test]
@@ -623,6 +915,68 @@ mod tests {
         assert!(validate_window_labels(&[window("main"), window("settings")]).is_ok());
         assert!(validate_window_labels(&[window("main"), window("main")]).is_err());
         assert!(validate_window_labels(&[window("")]).is_err());
+    }
+
+    #[test]
+    fn window_urls_resolve_per_window() {
+        use rattler_config::config::WindowConfig;
+        let dev = Some("http://localhost:5173");
+        let attrs = |url: Option<&str>, label: &str| {
+            let window = WindowConfig {
+                label: label.into(),
+                url: url.map(str::to_owned),
+                ..WindowConfig::default()
+            };
+            // What the app's per-window attribute builder computes.
+            (
+                window_url(window.url.as_deref(), dev).unwrap_or_else(|| webview_url(dev)),
+                window_script(&window.label),
+            )
+        };
+
+        // Two windows, two urls: a relative page and the dev origin, each
+        // its own, plus the default app url when none is set.
+        let (main_url, main_script) = attrs(Some("settings.html"), "main");
+        let (dev_url, dev_script) = attrs(Some("http://localhost:5173/app"), "dev");
+        let (default_url, _) = attrs(None, "plain");
+        assert_eq!(main_url, format!("{}/settings.html", app_origins()[0]));
+        assert_eq!(dev_url, "http://localhost:5173/app");
+        assert_eq!(default_url, "http://localhost:5173");
+        // Each window's script names its own label.
+        assert!(main_script.contains("\"main\""), "{main_script}");
+        assert!(dev_script.contains("\"dev\""), "{dev_script}");
+
+        // An absolute url off the allowed origins keeps the app url.
+        assert_eq!(window_url(Some("https://evil.example/"), dev), None);
+        assert_eq!(window_url(Some("http://localhost:5173/"), None), None);
+    }
+
+    #[test]
+    fn window_script_escapes_the_label() {
+        assert_eq!(
+            window_script("main"),
+            "window.__RATTLER_WINDOW__ = { label: \"main\" };"
+        );
+        // A quote in the label stays inside the JSON string literal.
+        let script = window_script(r#"a"b\c"#);
+        let literal = script
+            .strip_prefix("window.__RATTLER_WINDOW__ = { label: ")
+            .and_then(|rest| rest.strip_suffix(" };"))
+            .expect("script shape");
+        let label: serde_json::Value = serde_json::from_str(literal).expect("json literal");
+        assert_eq!(label, serde_json::Value::String(r#"a"b\c"#.into()));
+    }
+
+    #[test]
+    fn window_url_validation_stays_in_the_asset_root() {
+        assert!(validate_window_url("settings.html").is_ok());
+        assert!(validate_window_url("deep/page.html?v=1").is_ok());
+        assert!(validate_window_url("http://localhost:5173/").is_ok());
+        for bad in ["../secret.html", "a/../../b.html", "/index.html", "a//b.html", "C:/x", r"a\b.html"] {
+            assert!(validate_window_url(bad).is_err(), "{bad} must be rejected");
+        }
+        // `..` inside a name is not a traversal segment.
+        assert!(validate_window_url("a..b.html").is_ok());
     }
 
     #[test]
@@ -659,14 +1013,22 @@ mod tests {
     #[test]
     fn bridge_trusts_app_origin_and_configured_dev_origin() {
         let dev = Some("http://localhost:5173");
-        // The app origin, exactly, in any case.
-        assert!(trusted_origin("rattler://localhost/index.html", dev));
-        assert!(trusted_origin("RATTLER://LOCALHOST/index.html", None));
-        assert!(trusted_origin("rattler://localhost/", None));
+        // The platform's real app origin, exactly, in any case.
+        for origin in app_origins() {
+            assert!(trusted_origin(&format!("{origin}/index.html"), dev), "{origin}");
+            assert!(
+                trusted_origin(&origin.to_ascii_uppercase(), None),
+                "{origin}"
+            );
+        }
         // A bare scheme prefix is not an origin.
         assert!(!trusted_origin("rattler:evil", None));
         assert!(!trusted_origin("rattler:/x", None));
         assert!(!trusted_origin("rattler://evil/index.html", None));
+        // Neither is another host under the app's scheme or a look-alike
+        // `.localhost` name.
+        assert!(!trusted_origin("http://rattler.evil/index.html", None));
+        assert!(!trusted_origin("http://evil.localhost/index.html", None));
         // The dev origin matches exactly, path or not.
         assert!(trusted_origin("http://localhost:5173/", dev));
         assert!(trusted_origin("http://localhost:5173", dev));
@@ -700,5 +1062,33 @@ mod tests {
         assert_eq!(webview_for(&map, "settings"), Some(WebviewId(1)));
         assert_eq!(webview_for(&map, "main"), Some(WebviewId(0)));
         assert_eq!(webview_for(&map, "closed"), None);
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
+    fn pool_drain_waits_for_commands_and_reports_stuck_ones() {
+        use rattler_runtime::DrainWork;
+
+        // A queued command finishes inside the timeout: nothing is left.
+        let pool = crate::ipc::WorkerPool::new(1, |_, _| {});
+        assert!(pool.submit(|| std::thread::sleep(std::time::Duration::from_millis(50))));
+        let mut drain = PoolDrain(Some(Arc::new(pool)));
+        assert_eq!(drain.drain(std::time::Duration::from_secs(5)), 0);
+
+        // A stuck command outlives the timeout: it is reported, not waited on.
+        let stuck_pool = Arc::new(crate::ipc::WorkerPool::new(1, |_, _| {}));
+        let (_release, stuck) = std::sync::mpsc::channel::<()>();
+        assert!(stuck_pool.submit(move || {
+            let _ = stuck.recv();
+        }));
+        let mut drain = PoolDrain(Some(Arc::clone(&stuck_pool)));
+        let start = std::time::Instant::now();
+        assert_eq!(drain.drain(std::time::Duration::from_millis(50)), 1);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+
+        // A second drain has nothing left to wait for.
+        assert_eq!(drain.drain(std::time::Duration::from_millis(50)), 0);
+        // Dropping the stuck pool would join the stuck worker forever.
+        std::mem::forget(stuck_pool);
     }
 }

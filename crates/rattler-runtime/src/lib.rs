@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Error returned by runtime operations.
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +22,9 @@ pub enum RuntimeError {
     /// Creating or operating a webview failed.
     #[error("webview error: {0}")]
     Webview(String),
+    /// The runtime has no webview with this id (its window closed).
+    #[error("unknown webview {0:?}")]
+    UnknownWebview(WebviewId),
     /// The work could not be handed to the main thread.
     #[error("main thread dispatch failed: {0}")]
     MainThread(String),
@@ -271,6 +275,17 @@ pub trait RuntimeBackend: Send + Sync {
     fn evaluate_script(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError>;
     /// Returns a proxy for sending events to the runtime.
     fn event_proxy(&self) -> EventProxy;
+}
+
+/// Work the runtime's exit path must let finish before the app's exit hooks
+/// run. A command queue (the app's worker pool) implements it.
+pub trait DrainWork: Send {
+    /// Waits until the queued work has finished, at most `timeout`.
+    ///
+    /// Returns the number of items still running after the wait: `0` when
+    /// everything finished, more when the timeout expired first (the call
+    /// must then return promptly, not wait for the stuck work).
+    fn drain(&mut self, timeout: Duration) -> usize;
 }
 
 /// Cheaply cloneable handle to a running runtime.

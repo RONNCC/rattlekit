@@ -243,9 +243,12 @@ fn sanitize_path(path: &str) -> Option<String> {
     if rel.is_empty() || rel.ends_with('/') {
         return Some("index.html".to_string());
     }
+    // An empty segment (`//a`, `a//b`) means the path is not a plain relative
+    // path: `//a` would otherwise come back absolute. Reject it here so the
+    // contract does not depend on the canonicalize check downstream.
     if rel
         .split('/')
-        .any(|segment| segment.contains(':') || segment == "..")
+        .any(|segment| segment.contains(':') || segment == ".." || segment.is_empty())
     {
         return None;
     }
@@ -629,6 +632,88 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("index.html"), "<html>late</html>").unwrap();
         assert_eq!(request().text(), "<html>late</html>");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    // The tests above check the code against what I expected it to do. These
+    // check it against an independent oracle, std's path components, so a
+    // wrong shared assumption fails here instead.
+
+    fn sample_paths() -> Vec<String> {
+        let alphabet = ["a", ".", "/", "/", "%2e", "..", ":", "\\\\", "\\0", "?", "#", "%2F", "%00", "v1.2"];
+        let mut out = vec![String::new()];
+        let mut frontier = vec![String::new()];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for base in &frontier {
+                for piece in alphabet {
+                    next.push(format!("{base}{piece}"));
+                }
+            }
+            out.extend(next.iter().cloned());
+            frontier = next;
+        }
+        out
+    }
+
+    #[test]
+    fn sanitized_paths_never_escape() {
+        for input in sample_paths() {
+            let Some(rel) = sanitize_path(&input) else { continue };
+            assert!(!rel.starts_with('/'), "{input:?} -> {rel:?}");
+            let oracle = rel == "."
+                || std::path::Path::new(&rel)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)));
+            assert!(oracle, "{input:?} -> {rel:?} is not all Normal components");
+        }
+    }
+
+    #[test]
+    fn dev_dir_serves_exactly_the_files_inside_root() {
+        let root = std::env::temp_dir().join(format!("rattler-assets-oracle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        for f in ["index.html", "a/x.js", "a/b/y.css"] {
+            std::fs::write(root.join(f), "ok").unwrap();
+        }
+        let resolver = AssetResolver::DevDir(root.clone());
+        let canonical_root = root.canonicalize().unwrap();
+        for input in sample_paths() {
+            let url = format!("/{input}");
+            let response = handle(
+                &AssetRequest::new("GET", "localhost", &url),
+                &resolver,
+                &config(None),
+            );
+            if response.status != 200 {
+                continue;
+            }
+            // Oracle on the bytes: the body must be one of the files inside
+            // the root (a directory resolves to its index.html). The file list
+            // is resolved independently of the framework code.
+            let mut allowed: Vec<Vec<u8>> = Vec::new();
+            for entry in walk(&canonical_root) {
+                allowed.push(std::fs::read(entry).unwrap());
+            }
+            assert!(
+                allowed.iter().any(|file| file.as_slice() == response.body.as_ref()),
+                "{input:?} returned bytes that are not a file under the root"
+            );
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

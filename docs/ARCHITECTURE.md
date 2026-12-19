@@ -35,7 +35,7 @@ A frontend call travels one way, and the reply comes back the same path:
 1. **ipc** (JS). The injected bridge (`assets/bridge.js`) exposes `window.rattler.invoke(command, payload, options)`, which posts `{id, command, payload}` as one JSON envelope with `window.ipc.postMessage`.
 2. **ipc** (host). The host parses the envelope and looks up the command.
 3. **acl**. The allowlist is checked. A command that is not allowed is rejected with a generic error; `deny-` entries win over `allow-`.
-4. **backend**. The `CommandHandler` runs the command in the host process and returns JSON. 0.0.1 dispatches only to Rust typed commands. The Rattle backend C ABI (`rattler_dispatch`, two-phase buffer, see [ABI.md](ABI.md)) is experimental and not wired: no build calls it, and the ABI functions are stubs on every platform.
+4. **backend**. The `CommandHandler` runs the command in the host process and returns JSON. 0.0.1 dispatches only to Rust typed commands. The Rattle backend C ABI (`rattler_dispatch`, two-phase buffer, see [ABI.md](ABI.md)) is experimental and not wired into the default IPC path: no build calls it. The Linux backend exists behind the `backend` feature; elsewhere the ABI functions are stubs that return `Unsupported`.
 5. **response**. The host calls `window.__RATTLER__.resolve(id, ok, payload)` in the webview.
 
 Events skip the request path: the host's `emit` callback forwards through `event::emit_to_frontend`, which delivers to the webview as `window.__RATTLER__.emit(event, payload)`.

@@ -7,6 +7,11 @@ use crate::error::Error;
 use crate::ipc::{CommandHandler, Invoke, InvokeError, InvokeResponse};
 use crate::manager::Manager;
 
+#[cfg(feature = "wry")]
+use crate::app::AppHandle;
+#[cfg(feature = "wry")]
+use std::sync::Arc;
+
 /// Assembles an [`App`] from a [`Context`], an invoke handler, state and an
 /// asset source.
 #[derive(Default)]
@@ -15,6 +20,13 @@ pub struct Builder {
     asset_resolver: Option<AssetResolver>,
     manager: Manager,
     capabilities_dir: Option<std::path::PathBuf>,
+    workers: Option<usize>,
+    /// Exit hooks, run in registration order after the worker drain.
+    #[cfg(feature = "wry")]
+    on_exit: Vec<Arc<dyn Fn(&Manager) + Send + Sync>>,
+    /// Setup hooks, run in registration order before the event loop starts.
+    #[cfg(feature = "wry")]
+    on_setup: Vec<Arc<dyn Fn(&AppHandle) + Send + Sync>>,
 }
 
 impl Builder {
@@ -61,6 +73,41 @@ impl Builder {
         self
     }
 
+    /// Runs `f` when the app exits, after the worker pool is drained.
+    ///
+    /// Hooks run in registration order. `f` gets the [`Manager`], so it can
+    /// read the app's state (the same state commands see). The drain waits at
+    /// most 5 seconds for in-flight commands; a command still running after
+    /// that is logged and the hooks run anyway.
+    #[cfg(feature = "wry")]
+    pub fn on_exit<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&Manager) + Send + Sync + 'static,
+    {
+        self.on_exit.push(Arc::new(f));
+        self
+    }
+
+    /// Runs `f` once the windows exist and before the event loop starts.
+    ///
+    /// Hooks run in registration order and get the [`AppHandle`], so they can
+    /// open, retitle or focus a window up front.
+    #[cfg(feature = "wry")]
+    pub fn on_setup<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&AppHandle) + Send + Sync + 'static,
+    {
+        self.on_setup.push(Arc::new(f));
+        self
+    }
+
+    /// Sets how many worker threads run commands off the UI thread. Default
+    /// [`WORKERS`](crate::ipc::WORKERS) (2); `0` is clamped to 1.
+    pub fn workers(mut self, workers: usize) -> Self {
+        self.workers = Some(workers.max(1));
+        self
+    }
+
     pub fn build(self, context: Context) -> Result<App, Error> {
         // Fail before any window opens: the webview map is keyed by label.
         for (index, window) in context.config().app.windows.iter().enumerate() {
@@ -76,6 +123,13 @@ impl Builder {
                 return Err(Error::Config(rattler_config::ConfigError::InvalidWindow(
                     format!("duplicate window label {:?}", window.label),
                 )));
+            }
+            if let Some(url) = &window.url {
+                if let Err(reason) = crate::app::validate_window_url(url) {
+                    return Err(Error::Config(rattler_config::ConfigError::InvalidWindow(
+                        format!("window {:?} url {url:?}: {reason}", window.label),
+                    )));
+                }
             }
         }
         let asset_resolver = self
@@ -93,13 +147,17 @@ impl Builder {
                 &default_capabilities_dir(context.config_path()),
             )?,
         };
-        Ok(App::new(
+        let app = App::new(
             context,
             self.invoke_handler.unwrap_or_else(|| Box::new(deny_all)),
             asset_resolver,
             acl,
             self.manager,
-        ))
+            self.workers.unwrap_or(crate::ipc::WORKERS),
+        );
+        #[cfg(feature = "wry")]
+        let app = app.with_hooks(self.on_setup, self.on_exit);
+        Ok(app)
     }
 
     /// Builds the app and runs it.
@@ -165,6 +223,48 @@ mod tests {
             default_capabilities_dir(None),
             std::path::PathBuf::from("capabilities")
         );
+    }
+
+    #[test]
+    fn workers_knob_defaults_to_two_and_clamps_zero() {
+        assert_eq!(Builder::new().workers, None);
+        assert_eq!(Builder::new().workers(4).workers, Some(4));
+        // 0 would spawn no worker at all: clamped to 1.
+        assert_eq!(Builder::new().workers(0).workers, Some(1));
+        let dir = capabilities_dir("workers");
+        Builder::new()
+            .capabilities_dir(&dir)
+            .workers(4)
+            .build(context())
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn window_urls_are_validated_at_build() {
+        let context = |windows: &str| {
+            let config: Config = serde_json::from_str(&format!(
+                r#"{{"productName":"t","version":"0.0.1","identifier":"com.example.t",
+                    "app":{{"windows":{windows},"security":{{"capabilities":["default"]}}}}}}"#
+            ))
+            .unwrap();
+            Context::new(config, ASSETS, &[])
+        };
+        let dir = capabilities_dir("window-url");
+        let build = |windows: &str| {
+            Builder::new()
+                .capabilities_dir(&dir)
+                .build(context(windows))
+                .map(|_| ())
+        };
+
+        // A relative page and an absolute URL are fine; escaping is not.
+        assert!(build(r#"[{"label":"main"}, {"label":"settings","url":"settings.html"}]"#).is_ok());
+        assert!(build(r#"[{"label":"main","url":"http://localhost:5173/"}]"#).is_ok());
+        assert!(build(r#"[{"label":"main","url":"../secret.html"}]"#).is_err());
+        assert!(build(r#"[{"label":"main","url":"/index.html"}]"#).is_err());
+        assert!(build(r#"[{"label":"main","url":"a//b.html"}]"#).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

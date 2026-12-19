@@ -38,7 +38,13 @@
     }
   };
 
+  // The host injects a script before this one setting the window's label;
+  // it is null when that script is absent (for example an older host).
+  var windowLabel =
+    (window.__RATTLER_WINDOW__ && window.__RATTLER_WINDOW__.label) || null;
+
   window.rattler = {
+    windowLabel: windowLabel,
     invoke: function (command, payload, options) {
       var timeoutMs = options && options.timeoutMs !== undefined ? options.timeoutMs : 30000;
       return new Promise(function (resolve, reject) {
@@ -60,11 +66,20 @@
             settle(reject, { error: "invoke timed out", code: "timeout", command: command });
           }, timeoutMs);
         }
-        window.ipc.postMessage(JSON.stringify({
-          id: id,
-          command: command,
-          payload: payload === undefined ? null : payload
-        }));
+        var message;
+        try {
+          message = JSON.stringify({
+            id: id,
+            command: command,
+            payload: payload === undefined ? null : payload
+          });
+        } catch (e) {
+          // A circular value or BigInt: settle now, or the entry and its
+          // timer would stay pending until the timeout.
+          settle(reject, { error: "payload is not serializable", code: "bad payload", command: command });
+          return;
+        }
+        window.ipc.postMessage(message);
       });
     },
     listen: function (name, cb) {

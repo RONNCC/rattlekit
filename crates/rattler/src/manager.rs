@@ -34,6 +34,9 @@ impl Manager {
     }
 
     /// State by type. Panics when nothing of that type was added.
+    ///
+    /// The panicking shortcut for [`try_state`](Self::try_state): prefer that
+    /// one when the type may legitimately be absent.
     pub fn state<T: Send + Sync + 'static>(&self) -> Arc<T> {
         self.try_state().unwrap_or_else(|| {
             panic!("state of type `{}` not managed", std::any::type_name::<T>())

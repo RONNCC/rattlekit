@@ -52,12 +52,14 @@ impl Event {
         self
     }
 
-    /// The JS that delivers this event: `window.__RATTLER__.emit(name, payload)`.
+    /// The JS that delivers this event, guarded so it is a no-op before the
+    /// bridge exists or mid-navigation: it only calls `emit` when both
+    /// `window.__RATTLER__` and `window.__RATTLER__.emit` exist.
     pub fn to_js(&self) -> String {
         format!(
-            "window.__RATTLER__.emit({}, {})",
-            Value::String(self.name.clone()),
-            self.payload
+            "if (window.__RATTLER__ && window.__RATTLER__.emit) window.__RATTLER__.emit({}, JSON.parse({}))",
+            crate::ipc::js_str(&self.name),
+            crate::ipc::js_str(&self.payload.to_string())
         )
     }
 }
@@ -128,7 +130,10 @@ mod tests {
         let event = event.targeting("settings");
         assert_eq!(event.target(), &EventTarget::Window("settings".into()));
         // The JS is the same: the emitter picks the webview.
-        assert_eq!(event.to_js(), r#"window.__RATTLER__.emit("tick", null)"#);
+        assert_eq!(
+            event.to_js(),
+            r#"if (window.__RATTLER__ && window.__RATTLER__.emit) window.__RATTLER__.emit("tick", JSON.parse("null"))"#
+        );
     }
 
     #[test]
@@ -136,7 +141,7 @@ mod tests {
         let event = Event::new("note-saved", json!({"id": 3}));
         assert_eq!(
             event.to_js(),
-            r#"window.__RATTLER__.emit("note-saved", {"id":3})"#
+            r#"if (window.__RATTLER__ && window.__RATTLER__.emit) window.__RATTLER__.emit("note-saved", JSON.parse("{\"id\":3}"))"#
         );
     }
 
@@ -145,7 +150,7 @@ mod tests {
         let event = Event::new(r#"say "hi""#, Value::Null);
         assert_eq!(
             event.to_js(),
-            r#"window.__RATTLER__.emit("say \"hi\"", null)"#
+            r#"if (window.__RATTLER__ && window.__RATTLER__.emit) window.__RATTLER__.emit("say \"hi\"", JSON.parse("null"))"#
         );
     }
 }

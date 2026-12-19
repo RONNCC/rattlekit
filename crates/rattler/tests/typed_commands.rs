@@ -71,7 +71,7 @@ fn call(raw: &str) -> String {
 fn multi_arg_command_gets_an_object_payload() {
     assert_eq!(
         call(r#"{"id":1,"command":"add","payload":{"a":2,"b":3}}"#),
-        r#"window.__RATTLER__.resolve(1, true, 5)"#
+        r#"window.__RATTLER__.resolve(1, true, JSON.parse("5"))"#
     );
 }
 
@@ -79,7 +79,7 @@ fn multi_arg_command_gets_an_object_payload() {
 fn no_arg_command_ignores_the_payload() {
     assert_eq!(
         call(r#"{"id":2,"command":"ping","payload":null}"#),
-        r#"window.__RATTLER__.resolve(2, true, "pong")"#
+        r#"window.__RATTLER__.resolve(2, true, JSON.parse("\"pong\""))"#
     );
 }
 
@@ -87,7 +87,7 @@ fn no_arg_command_ignores_the_payload() {
 fn no_arg_command_ignores_a_non_null_payload() {
     assert_eq!(
         call(r#"{"id":7,"command":"ping","payload":{"ignored":true}}"#),
-        r#"window.__RATTLER__.resolve(7, true, "pong")"#
+        r#"window.__RATTLER__.resolve(7, true, JSON.parse("\"pong\""))"#
     );
 }
 
@@ -95,7 +95,7 @@ fn no_arg_command_ignores_a_non_null_payload() {
 fn single_struct_arg_is_the_payload() {
     assert_eq!(
         call(r#"{"id":3,"command":"save","payload":{"title":"hello"}}"#),
-        r#"window.__RATTLER__.resolve(3, true, "hello")"#
+        r#"window.__RATTLER__.resolve(3, true, JSON.parse("\"hello\""))"#
     );
 }
 
@@ -103,7 +103,7 @@ fn single_struct_arg_is_the_payload() {
 fn single_primitive_arg_is_the_bare_payload() {
     assert_eq!(
         call(r#"{"id":8,"command":"inc","payload":41}"#),
-        r#"window.__RATTLER__.resolve(8, true, 42)"#
+        r#"window.__RATTLER__.resolve(8, true, JSON.parse("42"))"#
     );
 }
 
@@ -117,11 +117,11 @@ fn single_primitive_arg_rejects_an_object_payload() {
 fn option_arg_accepts_null_and_a_value() {
     assert_eq!(
         call(r#"{"id":10,"command":"maybe","payload":null}"#),
-        r#"window.__RATTLER__.resolve(10, true, "None")"#
+        r#"window.__RATTLER__.resolve(10, true, JSON.parse("\"None\""))"#
     );
     assert_eq!(
         call(r#"{"id":11,"command":"maybe","payload":true}"#),
-        r#"window.__RATTLER__.resolve(11, true, "Some(true)")"#
+        r#"window.__RATTLER__.resolve(11, true, JSON.parse("\"Some(true)\""))"#
     );
 }
 
@@ -129,7 +129,7 @@ fn option_arg_accepts_null_and_a_value() {
 fn vec_arg_is_the_payload() {
     assert_eq!(
         call(r#"{"id":12,"command":"total","payload":[1,2,3]}"#),
-        r#"window.__RATTLER__.resolve(12, true, 6)"#
+        r#"window.__RATTLER__.resolve(12, true, JSON.parse("6"))"#
     );
 }
 
@@ -145,7 +145,7 @@ fn wrong_shape_payload_is_an_invalid_payload() {
 #[test]
 fn missing_field_is_an_invalid_payload() {
     let response = call(r#"{"id":4,"command":"add","payload":{"a":1}}"#);
-    assert!(response.starts_with(r#"window.__RATTLER__.resolve(4, false, {"error":"invalid payload: "#));
+    assert!(response.starts_with(r##"window.__RATTLER__.resolve(4, false, JSON.parse("{\"error\":\"invalid payload: "##));
     assert!(response.contains("missing field `b`"), "{response}");
 }
 
@@ -156,18 +156,25 @@ fn wrong_type_is_an_invalid_payload() {
     assert!(response.contains("invalid type"), "{response}");
 }
 
+/// The JSON as the escaped JS string literal the host splices in
+/// (see `js_str` in the crate): quotes and backslashes escaped.
+fn js_literal(value: &serde_json::Value) -> String {
+    value.to_string().replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 #[test]
 fn err_maps_to_an_app_error() {
     let response = call(r#"{"id":6,"command":"save","payload":{"title":""}}"#);
+    let payload = serde_json::json!({
+        "error": "title is empty",
+        "code": "String",
+        "data": "title is empty",
+    });
     assert_eq!(
         response,
         format!(
-            "window.__RATTLER__.resolve(6, false, {})",
-            serde_json::json!({
-                "error": "title is empty",
-                "code": "String",
-                "data": "title is empty",
-            })
+            r##"window.__RATTLER__.resolve(6, false, JSON.parse("{}"))"##,
+            js_literal(&payload)
         )
     );
 }
@@ -175,15 +182,16 @@ fn err_maps_to_an_app_error() {
 #[test]
 fn code_attribute_overrides_the_error_code() {
     let response = call(r#"{"id":15,"command":"load","payload":"x"}"#);
+    let payload = serde_json::json!({
+        "error": "note not found",
+        "code": "note_not_found",
+        "data": null,
+    });
     assert_eq!(
         response,
         format!(
-            "window.__RATTLER__.resolve(15, false, {})",
-            serde_json::json!({
-                "error": "note not found",
-                "code": "note_not_found",
-                "data": null,
-            })
+            r##"window.__RATTLER__.resolve(15, false, JSON.parse("{}"))"##,
+            js_literal(&payload)
         )
     );
 }
@@ -191,5 +199,11 @@ fn code_attribute_overrides_the_error_code() {
 #[test]
 fn without_the_attribute_the_code_is_the_short_type_name() {
     let response = call(r#"{"id":16,"command":"load_plain","payload":"x"}"#);
-    assert!(response.contains(r#""code":"NotFound""#), "{response}");
+    // The payload is an escaped JSON string literal; decode it before matching.
+    let literal = response
+        .split_once(", false, JSON.parse(")
+        .and_then(|(_, rest)| rest.strip_suffix("))"))
+        .unwrap();
+    let payload: String = serde_json::from_str(literal).unwrap();
+    assert!(payload.contains(r#""code":"NotFound""#), "{response}");
 }

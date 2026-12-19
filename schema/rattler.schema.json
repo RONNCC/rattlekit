@@ -92,6 +92,10 @@
           "description": "Minimum inner height in logical pixels, with minWidth.",
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "url": {
+          "description": "Page this window loads: a path relative to frontendDist, or an absolute URL on an allowed origin (the dev server). Omit to load the app's own URL.",
+          "type": "string"
         }
       },
       "additionalProperties": false
