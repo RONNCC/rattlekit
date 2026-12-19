@@ -52,9 +52,7 @@ fn ipc_roundtrip_through_app() {
     let app = Builder::new()
         .invoke_handler(handler)
         .capabilities_dir(&caps)
-        .build(context(&app_config(
-            r#"{"capabilities":["default"]}"#,
-        )))
+        .build(context(&app_config(r#"{"capabilities":["default"]}"#)))
         .unwrap();
 
     let raw = r#"{"id":7,"command":"echo","payload":{"nested":[1,"two"]}}"#;
@@ -141,22 +139,37 @@ fn acl_denies_a_command_before_it_reaches_the_handler() {
 
     // Allowed in the window the capability names.
     assert_eq!(
-        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"echo","payload":1}"#)
-            .unwrap(),
+        dispatch(
+            app.invoke_handler(),
+            app.acl(),
+            "main",
+            r#"{"id":1,"command":"echo","payload":1}"#
+        )
+        .unwrap(),
         r#"window.__RATTLER__.resolve(1, true, JSON.parse("1"))"#
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // Not listed: denied without running the handler.
     assert_eq!(
-        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":2,"command":"fail","payload":null}"#)
-            .unwrap(),
+        dispatch(
+            app.invoke_handler(),
+            app.acl(),
+            "main",
+            r#"{"id":2,"command":"fail","payload":null}"#
+        )
+        .unwrap(),
         r#"window.__RATTLER__.resolve(2, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
     // Listed, but for another window: denied without running the handler.
     assert_eq!(
-        dispatch(app.invoke_handler(), app.acl(), "hud", r#"{"id":3,"command":"echo","payload":1}"#)
-            .unwrap(),
+        dispatch(
+            app.invoke_handler(),
+            app.acl(),
+            "hud",
+            r#"{"id":3,"command":"echo","payload":1}"#
+        )
+        .unwrap(),
         r#"window.__RATTLER__.resolve(3, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -170,8 +183,13 @@ fn builder_without_capabilities_allows_nothing() {
         .unwrap();
     assert!(!app.acl().resolve("main", "echo"));
     assert_eq!(
-        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
-            .unwrap(),
+        dispatch(
+            app.invoke_handler(),
+            app.acl(),
+            "main",
+            r#"{"id":1,"command":"echo","payload":null}"#
+        )
+        .unwrap(),
         r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
     );
 }
@@ -196,8 +214,13 @@ fn managed_state_is_reachable_from_a_command() {
         .unwrap();
 
     assert_eq!(
-        dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"read","payload":null}"#)
-            .unwrap(),
+        dispatch(
+            app.invoke_handler(),
+            app.acl(),
+            "main",
+            r#"{"id":1,"command":"read","payload":null}"#
+        )
+        .unwrap(),
         r#"window.__RATTLER__.resolve(1, true, JSON.parse("{\"message\":\"hello from state\"}"))"#
     );
 }

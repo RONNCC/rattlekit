@@ -386,10 +386,7 @@ impl WorkerPool {
     /// Starts `size` (at least one) worker threads. `deliver` receives the
     /// window label and the response script from whichever worker finished
     /// the command.
-    pub fn new(
-        size: usize,
-        deliver: impl Fn(String, String) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(size: usize, deliver: impl Fn(String, String) + Send + Sync + 'static) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<Command>(QUEUE_CAPACITY);
         let receiver = Arc::new(Mutex::new(receiver));
         let running = Arc::new(AtomicUsize::new(0));
@@ -410,9 +407,9 @@ impl WorkerPool {
                         // A panicking command must not kill its worker and
                         // permanently shrink the pool.
                         Command::Run(job) => {
-                            if let Err(payload) = std::panic::catch_unwind(
-                                std::panic::AssertUnwindSafe(job),
-                            ) {
+                            if let Err(payload) =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                            {
                                 let message = payload
                                     .downcast_ref::<&str>()
                                     .map(|s| s.to_string())
@@ -577,8 +574,10 @@ impl Drop for PanicReply<'_> {
             return;
         };
         let response = Err(InvokeError::Backend);
-        self.deliver
-            .as_ref()(self.window.to_string(), format_response(invoke.id(), &response));
+        self.deliver.as_ref()(
+            self.window.to_string(),
+            format_response(invoke.id(), &response),
+        );
     }
 }
 
@@ -656,7 +655,22 @@ mod tests {
     // anything it accepts must survive a format/parse round trip unchanged.
     #[test]
     fn parse_invoke_only_returns_round_trippable_invokes() {
-        let fragments = ["{", "}", "\"cmd\"", "\"args\"", ":0", ":4294967295", ":4294967296", "null", "[]", ",", "\\\"", "\\\\", "é", "\\u0000"];
+        let fragments = [
+            "{",
+            "}",
+            "\"cmd\"",
+            "\"args\"",
+            ":0",
+            ":4294967295",
+            ":4294967296",
+            "null",
+            "[]",
+            ",",
+            "\\\"",
+            "\\\\",
+            "é",
+            "\\u0000",
+        ];
         let mut inputs: Vec<String> = fragments.iter().map(|f| f.to_string()).collect();
         for a in fragments {
             for b in fragments {
@@ -786,7 +800,10 @@ mod tests {
     #[test]
     fn wrap_command_dispatches() {
         let ok = wrap_command(&handler, Invoke::new(1, "echo", json!("hi")));
-        assert_eq!(ok, r#"window.__RATTLER__.resolve(1, true, JSON.parse("\"hi\""))"#);
+        assert_eq!(
+            ok,
+            r#"window.__RATTLER__.resolve(1, true, JSON.parse("\"hi\""))"#
+        );
 
         let err = wrap_command(&handler, Invoke::new(1, "missing", Value::Null));
         assert_eq!(
@@ -810,21 +827,42 @@ mod tests {
         // promise instead of leaving it pending.
         assert_eq!(
             handle_raw(&handler, r##"{"id":4,"command":"echo","payload":#}"##).as_deref(),
-            Some(r#"window.__RATTLER__.resolve(4, false, JSON.parse("{\"error\":\"invalid message\"}"))"#)
+            Some(
+                r#"window.__RATTLER__.resolve(4, false, JSON.parse("{\"error\":\"invalid message\"}"))"#
+            )
         );
         assert_eq!(
-            dispatch(&handler, &Acl::default(), "main", r#"{"id":5,"command":"echo"}"#).as_deref(),
-            Some(r#"window.__RATTLER__.resolve(5, false, JSON.parse("{\"error\":\"invalid message\"}"))"#)
+            dispatch(
+                &handler,
+                &Acl::default(),
+                "main",
+                r#"{"id":5,"command":"echo"}"#
+            )
+            .as_deref(),
+            Some(
+                r#"window.__RATTLER__.resolve(5, false, JSON.parse("{\"error\":\"invalid message\"}"))"#
+            )
         );
     }
 
     #[test]
     fn malformed_without_an_id_stays_silent() {
-        assert_eq!(dispatch(&handler, &Acl::default(), "main", "{not json"), None);
-        assert_eq!(dispatch(&handler, &Acl::default(), "main", r#"{"command":"echo"}"#), None);
+        assert_eq!(
+            dispatch(&handler, &Acl::default(), "main", "{not json"),
+            None
+        );
+        assert_eq!(
+            dispatch(&handler, &Acl::default(), "main", r#"{"command":"echo"}"#),
+            None
+        );
         // An id the envelope cannot carry is not one either.
         assert_eq!(
-            dispatch(&handler, &Acl::default(), "main", r#"{"id":-1,"command":"echo","payload":null}"#),
+            dispatch(
+                &handler,
+                &Acl::default(),
+                "main",
+                r#"{"id":-1,"command":"echo","payload":null}"#
+            ),
             None
         );
     }
@@ -837,7 +875,9 @@ mod tests {
         assert!(raw.len() > MAX_MESSAGE_BYTES);
         assert_eq!(
             dispatch(&handler, &Acl::default(), "main", &raw).as_deref(),
-            Some(r#"window.__RATTLER__.resolve(6, false, JSON.parse("{\"error\":\"message too large\"}"))"#)
+            Some(
+                r#"window.__RATTLER__.resolve(6, false, JSON.parse("{\"error\":\"message too large\"}"))"#
+            )
         );
 
         // The bound is on bytes, so exactly the limit still goes through.
@@ -851,7 +891,15 @@ mod tests {
         assert!(dispatch(&handler, &Acl::default(), "main", &exact).is_some());
 
         // No id: nothing to settle, still silent.
-        assert_eq!(dispatch(&handler, &Acl::default(), "main", &"x".repeat(MAX_MESSAGE_BYTES + 1)), None);
+        assert_eq!(
+            dispatch(
+                &handler,
+                &Acl::default(),
+                "main",
+                &"x".repeat(MAX_MESSAGE_BYTES + 1)
+            ),
+            None
+        );
     }
 
     #[test]
@@ -860,10 +908,19 @@ mod tests {
         let pool = WorkerPool::new(1, move |_window: String, script: String| {
             tx.send(script).unwrap();
         });
-        let raw = format!(r#"{{"id":9,"command":"echo","payload":"{}"}}"#, "x".repeat(MAX_MESSAGE_BYTES));
-        assert!(pool.dispatch(Arc::new(handler as fn(Invoke) -> InvokeResponse), Arc::new(Acl::default()), "main".into(), raw));
+        let raw = format!(
+            r#"{{"id":9,"command":"echo","payload":"{}"}}"#,
+            "x".repeat(MAX_MESSAGE_BYTES)
+        );
+        assert!(pool.dispatch(
+            Arc::new(handler as fn(Invoke) -> InvokeResponse),
+            Arc::new(Acl::default()),
+            "main".into(),
+            raw
+        ));
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5)).expect("no reply for an oversized message"),
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("no reply for an oversized message"),
             r#"window.__RATTLER__.resolve(9, false, JSON.parse("{\"error\":\"message too large\"}"))"#
         );
         pool.shutdown();
@@ -894,8 +951,13 @@ mod tests {
         );
         // The command itself is not allowed even in "main".
         assert_eq!(
-            dispatch(&counting, &acl, "main", r#"{"id":2,"command":"other","payload":null}"#)
-                .unwrap(),
+            dispatch(
+                &counting,
+                &acl,
+                "main",
+                r#"{"id":2,"command":"other","payload":null}"#
+            )
+            .unwrap(),
             r#"window.__RATTLER__.resolve(2, false, JSON.parse("{\"error\":\"command not found\"}"))"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -910,8 +972,13 @@ mod tests {
             handler(invoke)
         };
         assert_eq!(
-            dispatch(&counting, &Acl::default(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
-                .unwrap(),
+            dispatch(
+                &counting,
+                &Acl::default(),
+                "main",
+                r#"{"id":1,"command":"echo","payload":null}"#
+            )
+            .unwrap(),
             r#"window.__RATTLER__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -924,8 +991,7 @@ mod tests {
         let done = Arc::new(AtomicBool::new(false));
         let pool = WorkerPool::new(1, |_window, _script| {});
 
-        let (job_started, job_release, job_done) =
-            (started.clone(), release.clone(), done.clone());
+        let (job_started, job_release, job_done) = (started.clone(), release.clone(), done.clone());
         let start = Instant::now();
         assert!(pool.submit(move || {
             job_started.wait();
@@ -1022,8 +1088,15 @@ mod tests {
         });
         let acl = Arc::new(acl_main_only());
         let handler: Arc<fn(Invoke) -> InvokeResponse> = Arc::new(|_| panic!("boom"));
-        assert!(pool.dispatch(handler, acl, "main".into(), r#"{"id":5,"command":"echo","payload":null}"#.into()));
-        let reply = rx.recv_timeout(Duration::from_secs(5)).expect("no reply after a panic");
+        assert!(pool.dispatch(
+            handler,
+            acl,
+            "main".into(),
+            r#"{"id":5,"command":"echo","payload":null}"#.into()
+        ));
+        let reply = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("no reply after a panic");
         assert_eq!(
             reply,
             r#"window.__RATTLER__.resolve(5, false, JSON.parse("{\"error\":\"backend error\"}"))"#
@@ -1108,13 +1181,17 @@ mod tests {
             go.recv().unwrap();
             done.send(()).unwrap();
         }));
-        start.recv_timeout(Duration::from_secs(5)).expect("job never started");
+        start
+            .recv_timeout(Duration::from_secs(5))
+            .expect("job never started");
         // Still running: the drain must not report quiet.
         let running = pool.running();
         assert_eq!(running.load(AtomicOrdering::SeqCst), 1);
         assert!(!pool.wait_until_quiet(Duration::from_millis(20)));
         release.send(()).unwrap();
-        finished.recv_timeout(Duration::from_secs(5)).expect("job never finished");
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("job never finished");
         assert!(pool.wait_until_quiet(Duration::from_secs(5)));
         assert_eq!(running.load(AtomicOrdering::SeqCst), 0);
         pool.shutdown();

@@ -240,9 +240,7 @@ impl WryBackend {
         if delivery(on_main_thread()) == Delivery::Inline {
             // Already on the loop's thread: run the script now instead of
             // queueing it behind the next event.
-            if let Some(result) =
-                with_main_state(|state| evaluate_script(webview.0, js, state))
-            {
+            if let Some(result) = with_main_state(|state| evaluate_script(webview.0, js, state)) {
                 return result;
             }
             // State busy (re-entered from a drain): wake the loop to apply it.
@@ -513,9 +511,7 @@ impl Runtime for WryRuntime {
             // once at the end of the event: closing the last window must end
             // the loop.
             let mut exit = MAIN
-                .with(|main| {
-                    drain_pending(&shared, &proxy, target, &mut main.borrow_mut())
-                })
+                .with(|main| drain_pending(&shared, &proxy, target, &mut main.borrow_mut()))
                 .inspect_err(|error| eprintln!("rattler: {error}"))
                 .is_err();
             match event {
@@ -651,11 +647,15 @@ fn apply_pending(
     state: &mut MainState,
 ) -> Result<bool, RuntimeError> {
     match item {
-        Pending::CreateWindow { id, attrs } => create_window(id, attrs, target, state).map(|_| false),
+        Pending::CreateWindow { id, attrs } => {
+            create_window(id, attrs, target, state).map(|_| false)
+        }
         Pending::CreateWebview { id, window, attrs } => {
             create_webview(id, window, attrs, state).map(|_| false)
         }
-        Pending::EvaluateScript { webview, js } => evaluate_script(webview, &js, state).map(|_| false),
+        Pending::EvaluateScript { webview, js } => {
+            evaluate_script(webview, &js, state).map(|_| false)
+        }
         Pending::SetWindowTitle { window, title } => {
             set_window_title(window, &title, state).map(|_| false)
         }
@@ -673,8 +673,7 @@ fn apply_pending(
 fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<RuntimeEvent>) -> bool {
     match command {
         RuntimeCommand::CreateWindow { id, attrs, reply } => {
-            let result = MAIN
-                .with(|main| create_window(id, attrs, target, &mut main.borrow_mut()));
+            let result = MAIN.with(|main| create_window(id, attrs, target, &mut main.borrow_mut()));
             let _ = reply.send(result);
         }
         RuntimeCommand::CreateWebview {
@@ -683,8 +682,8 @@ fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<Runtime
             attrs,
             reply,
         } => {
-            let result = MAIN
-                .with(|main| create_webview(id, window, attrs, &mut main.borrow_mut()));
+            let result =
+                MAIN.with(|main| create_webview(id, window, attrs, &mut main.borrow_mut()));
             let _ = reply.send(result);
         }
         RuntimeCommand::EvaluateScript { webview, js } => {
@@ -698,8 +697,7 @@ fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<Runtime
             title,
             reply,
         } => {
-            let result =
-                MAIN.with(|main| set_window_title(window, &title, &mut main.borrow_mut()));
+            let result = MAIN.with(|main| set_window_title(window, &title, &mut main.borrow_mut()));
             let _ = reply.send(result);
         }
         RuntimeCommand::FocusWindow { window } => {
@@ -848,9 +846,8 @@ fn build_webview<'a>(
     // IPC bridge.
     let schemes = schemes.to_vec();
     let allowed_origins = allowed_origins.to_vec();
-    let builder = builder.with_navigation_handler(move |url| {
-        navigation_allowed(&url, &schemes, &allowed_origins)
-    });
+    let builder = builder
+        .with_navigation_handler(move |url| navigation_allowed(&url, &schemes, &allowed_origins));
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::WindowExtUnix;
@@ -886,7 +883,9 @@ fn take_window<V>(windows: &mut HashMap<u32, V>, id: u32) -> Result<bool, Runtim
 }
 
 fn set_window_title(id: u32, title: &str, state: &mut MainState) -> Result<(), RuntimeError> {
-    window_entry(&mut state.windows, id)?.window.set_title(title);
+    window_entry(&mut state.windows, id)?
+        .window
+        .set_title(title);
     Ok(())
 }
 
@@ -919,7 +918,9 @@ fn forget_window(state: &MainState, label: &str) {
 // A poisoned lock only means some other thread panicked while holding it;
 // the guarded data is still consistent, so recover instead of panicking too.
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn evaluate_script(webview: u32, js: &str, state: &MainState) -> Result<(), RuntimeError> {
@@ -992,7 +993,11 @@ mod tests {
     #[test]
     fn navigation_is_limited_to_the_app_protocol() {
         let schemes = vec!["rattler".to_string()];
-        assert!(navigation_allowed("rattler://localhost/index.html", &schemes, &[]));
+        assert!(navigation_allowed(
+            "rattler://localhost/index.html",
+            &schemes,
+            &[]
+        ));
         assert!(navigation_allowed("about:blank", &schemes, &[]));
         for url in [
             "http://example.com/",
@@ -1016,19 +1021,47 @@ mod tests {
             "rattler://localhost".to_string(),
             "http://rattler.localhost".to_string(),
         ];
-        assert!(navigation_allowed("rattler://localhost/index.html", &schemes, &origins));
-        assert!(navigation_allowed("http://rattler.localhost/index.html", &schemes, &origins));
-        assert!(!navigation_allowed("http://rattler.evil/index.html", &schemes, &origins));
-        assert!(!navigation_allowed("http://evil.localhost/index.html", &schemes, &origins));
+        assert!(navigation_allowed(
+            "rattler://localhost/index.html",
+            &schemes,
+            &origins
+        ));
+        assert!(navigation_allowed(
+            "http://rattler.localhost/index.html",
+            &schemes,
+            &origins
+        ));
+        assert!(!navigation_allowed(
+            "http://rattler.evil/index.html",
+            &schemes,
+            &origins
+        ));
+        assert!(!navigation_allowed(
+            "http://evil.localhost/index.html",
+            &schemes,
+            &origins
+        ));
     }
 
     #[test]
     fn navigation_accepts_configured_origins_only() {
         let schemes = vec!["rattler".to_string()];
         let origins = vec!["http://localhost:5173".to_string()];
-        assert!(navigation_allowed("http://localhost:5173/", &schemes, &origins));
-        assert!(navigation_allowed("http://localhost:5173/app?x=1", &schemes, &origins));
-        assert!(navigation_allowed("HTTP://LocalHost:5173/", &schemes, &origins));
+        assert!(navigation_allowed(
+            "http://localhost:5173/",
+            &schemes,
+            &origins
+        ));
+        assert!(navigation_allowed(
+            "http://localhost:5173/app?x=1",
+            &schemes,
+            &origins
+        ));
+        assert!(navigation_allowed(
+            "HTTP://LocalHost:5173/",
+            &schemes,
+            &origins
+        ));
         for url in [
             "http://localhost:51730/",
             "http://localhost:5173.evil.com/",
@@ -1072,7 +1105,9 @@ mod tests {
             take_window(&mut windows, 7).unwrap_err(),
             window_entry(&mut windows, 7).err().unwrap(),
         ] {
-            assert!(matches!(error, RuntimeError::Window(ref message) if message == "unknown window 7"));
+            assert!(
+                matches!(error, RuntimeError::Window(ref message) if message == "unknown window 7")
+            );
         }
         assert!(window_entry(&mut windows, 0).is_ok());
     }

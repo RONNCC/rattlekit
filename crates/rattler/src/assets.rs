@@ -264,7 +264,11 @@ fn lookup(
         AssetResolver::Embedded(entries) => {
             let (path, data) = embedded_lookup(entries, rel)?;
             // Borrowed: the bytes live in the binary, so no copy per request.
-            let body = if include_body { Cow::Borrowed(data) } else { Cow::Borrowed(&[][..]) };
+            let body = if include_body {
+                Cow::Borrowed(data)
+            } else {
+                Cow::Borrowed(&[][..])
+            };
             Some((path.to_string(), body))
         }
         AssetResolver::DevDir(root) => {
@@ -438,7 +442,10 @@ mod tests {
     #[test]
     fn cache_policy_revalidates_everything_embedded() {
         // Unhashed embedded names: an upgraded binary must revalidate both.
-        assert_eq!(header(&get("/index.html"), "Cache-Control"), Some("no-cache"));
+        assert_eq!(
+            header(&get("/index.html"), "Cache-Control"),
+            Some("no-cache")
+        );
         assert_eq!(header(&get("/main.js"), "Cache-Control"), Some("no-cache"));
     }
 
@@ -583,7 +590,8 @@ mod tests {
 
     #[test]
     fn dev_dir_caches_each_root_separately() {
-        let base = std::env::temp_dir().join(format!("rattler-assets-roots-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("rattler-assets-roots-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let first = base.join("first");
         let second = base.join("second");
@@ -653,7 +661,9 @@ mod tests {
     // wrong shared assumption fails here instead.
 
     fn sample_paths() -> Vec<String> {
-        let alphabet = ["a", ".", "/", "/", "%2e", "..", ":", "\\\\", "\\0", "?", "#", "%2F", "%00", "v1.2"];
+        let alphabet = [
+            "a", ".", "/", "/", "%2e", "..", ":", "\\\\", "\\0", "?", "#", "%2F", "%00", "v1.2",
+        ];
         let mut out = vec![String::new()];
         let mut frontier = vec![String::new()];
         for _ in 0..3 {
@@ -672,7 +682,9 @@ mod tests {
     #[test]
     fn sanitized_paths_never_escape() {
         for input in sample_paths() {
-            let Some(rel) = sanitize_path(&input) else { continue };
+            let Some(rel) = sanitize_path(&input) else {
+                continue;
+            };
             assert!(!rel.starts_with('/'), "{input:?} -> {rel:?}");
             let oracle = rel == "."
                 || std::path::Path::new(&rel)
@@ -684,7 +696,8 @@ mod tests {
 
     #[test]
     fn dev_dir_serves_exactly_the_files_inside_root() {
-        let root = std::env::temp_dir().join(format!("rattler-assets-oracle-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("rattler-assets-oracle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         for f in ["index.html", "a/x.js", "a/b/y.css"] {
@@ -710,7 +723,9 @@ mod tests {
                 allowed.push(std::fs::read(entry).unwrap());
             }
             assert!(
-                allowed.iter().any(|file| file.as_slice() == response.body.as_ref()),
+                allowed
+                    .iter()
+                    .any(|file| file.as_slice() == response.body.as_ref()),
                 "{input:?} returned bytes that are not a file under the root"
             );
         }

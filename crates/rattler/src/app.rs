@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use rattler_config::config::Config;
 
+use rattler_runtime::WebviewId;
 #[cfg(feature = "wry")]
 use rattler_runtime::{RuntimeHandle, WindowAttributes, WindowId};
-use rattler_runtime::WebviewId;
 
 use crate::acl::Acl;
 use crate::assets::{self, AssetResolver};
+#[cfg(feature = "wry")]
+use crate::builder::{ExitHook, SetupHook};
 use crate::error::Error;
 use crate::ipc::{self, CommandHandler};
 use crate::manager::Manager;
@@ -88,9 +90,9 @@ pub struct App {
     acl: Acl,
     workers: usize,
     #[cfg(feature = "wry")]
-    on_setup: Vec<Arc<dyn Fn(&AppHandle) + Send + Sync>>,
+    on_setup: Vec<SetupHook>,
     #[cfg(feature = "wry")]
-    on_exit: Vec<Arc<dyn Fn(&Manager) + Send + Sync>>,
+    on_exit: Vec<ExitHook>,
 }
 
 impl App {
@@ -102,9 +104,7 @@ impl App {
         manager: Manager,
         workers: usize,
     ) -> Self {
-        let Context {
-            config, assets: _, ..
-        } = context;
+        let Context { config, .. } = context;
         Self {
             config,
             invoke_handler: Arc::from(invoke_handler),
@@ -121,11 +121,7 @@ impl App {
 
     /// Installs the lifecycle hooks, run in registration order.
     #[cfg(feature = "wry")]
-    pub(crate) fn with_hooks(
-        mut self,
-        on_setup: Vec<Arc<dyn Fn(&AppHandle) + Send + Sync>>,
-        on_exit: Vec<Arc<dyn Fn(&Manager) + Send + Sync>>,
-    ) -> Self {
+    pub(crate) fn with_hooks(mut self, on_setup: Vec<SetupHook>, on_exit: Vec<ExitHook>) -> Self {
         self.on_setup = on_setup;
         self.on_exit = on_exit;
         self
@@ -189,8 +185,10 @@ impl App {
         // fallback, and the embedded assets are used when neither is set.
         // A release build ignores both: loading a remote origin there would
         // also make the bridge trust it.
-        let configured_dev_url =
-            dev_url_from(std::env::var("RATTLER_DEV_URL").ok(), config.build.dev_url.clone());
+        let configured_dev_url = dev_url_from(
+            std::env::var("RATTLER_DEV_URL").ok(),
+            config.build.dev_url.clone(),
+        );
         let dev_url = dev_url(configured_dev_url.clone(), cfg!(debug_assertions));
         if dev_url.is_none() {
             if let Some(url) = configured_dev_url {
@@ -214,8 +212,7 @@ impl App {
         // Window label -> its webview, filled as the runtime creates them.
         // IPC responses go to the webview of the window that sent the
         // message; events go to every window, or to one by label.
-        let webviews: Arc<Mutex<HashMap<String, WebviewId>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let webviews: Arc<Mutex<HashMap<String, WebviewId>>> = Arc::new(Mutex::new(HashMap::new()));
         // Window label -> its window, so commands can address a window by
         // label. Kept next to the webview map: both are filled as windows
         // are created.
@@ -302,7 +299,9 @@ impl App {
                             }
                         }
                     }
-                    None => eprintln!("rattler: no webview for window {window:?}, ipc response dropped"),
+                    None => {
+                        eprintln!("rattler: no webview for window {window:?}, ipc response dropped")
+                    }
                 }
             }
         });
@@ -312,8 +311,10 @@ impl App {
         let dev_origin: Option<String> = dev_url.as_deref().and_then(rattler_runtime::origin_of);
         // The app's own origin always, plus the dev server when configured:
         // navigation is limited to these.
-        let mut allowed_origins: Vec<String> =
-            app_origins().iter().map(|origin| (*origin).to_string()).collect();
+        let mut allowed_origins: Vec<String> = app_origins()
+            .iter()
+            .map(|origin| (*origin).to_string())
+            .collect();
         allowed_origins.extend(dev_origin.iter().cloned());
         // Kept for per-window URLs: the ipc handler below takes ownership.
         let dev_origin_for_url = dev_origin.clone();
@@ -331,18 +332,16 @@ impl App {
                 // Only the app's own pages may talk over the bridge; a
                 // navigated page keeps the injected IPC object otherwise.
                 if !trusted_origin(&message.uri, dev_origin_for_ipc.as_deref()) {
-                    eprintln!("rattler: ipc message from foreign origin {:?} dropped", message.uri);
+                    eprintln!(
+                        "rattler: ipc message from foreign origin {:?} dropped",
+                        message.uri
+                    );
                     return;
                 }
                 let Some(pool) = &pool else {
                     return;
                 };
-                if !pool.dispatch(
-                    handler.clone(),
-                    acl.clone(),
-                    message.window,
-                    message.body,
-                ) {
+                if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
                     eprintln!("rattler: worker pool closed, ipc message dropped");
                 }
             })
@@ -351,17 +350,15 @@ impl App {
         // Every window gets the same bridge, IPC handler and protocol; only
         // its URL and the label the bridge reports differ.
         let initial_url = webview_url(dev_url.as_deref());
-        let webview_attrs = move |window: &rattler_config::config::WindowConfig| WebviewAttributes {
-            url: window_url(window.url.as_deref(), dev_origin_for_url.as_deref())
-                .unwrap_or_else(|| initial_url.clone()),
-            initialization_script: vec![
-                window_script(&window.label),
-                assets::BRIDGE_JS.into(),
-            ],
-            ipc_handler: Some(ipc_handler.clone()),
-            custom_protocols: vec![protocol.clone()],
-            allowed_origins: allowed_origins.clone(),
-        };
+        let webview_attrs =
+            move |window: &rattler_config::config::WindowConfig| WebviewAttributes {
+                url: window_url(window.url.as_deref(), dev_origin_for_url.as_deref())
+                    .unwrap_or_else(|| initial_url.clone()),
+                initialization_script: vec![window_script(&window.label), assets::BRIDGE_JS.into()],
+                ipc_handler: Some(ipc_handler.clone()),
+                custom_protocols: vec![protocol.clone()],
+                allowed_origins: allowed_origins.clone(),
+            };
 
         // The exit path drains the pool (bounded) and then runs the exit
         // hooks in registration order, each with the app's state.
@@ -387,8 +384,7 @@ impl App {
                     )?;
                     lock_or_recover(&window_ids).insert(window.label.clone(), window_id);
                     let webview_id = handle.create_webview(window_id, webview_attrs(window))?;
-                    lock_or_recover(&webviews_for_run)
-                        .insert(window.label.clone(), webview_id);
+                    lock_or_recover(&webviews_for_run).insert(window.label.clone(), webview_id);
                 }
                 Ok(())
             })
@@ -436,10 +432,7 @@ pub struct AppHandle {
 impl AppHandle {
     /// A handle over the runtime and its window map. The app builds one for
     /// commands; tests build one to check window creation.
-    pub fn new(
-        handle: RuntimeHandle,
-        windows: Arc<Mutex<HashMap<String, WindowId>>>,
-    ) -> Self {
+    pub fn new(handle: RuntimeHandle, windows: Arc<Mutex<HashMap<String, WindowId>>>) -> Self {
         Self { handle, windows }
     }
 
@@ -502,15 +495,14 @@ impl AppHandle {
 /// guarded map consistent, so recovering beats panicking the whole app.
 #[cfg(feature = "wry")]
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The window id of `label` in `windows`, or an error naming the label.
 #[cfg(feature = "wry")]
-fn resolve_window(
-    windows: &HashMap<String, WindowId>,
-    label: &str,
-) -> Result<WindowId, Error> {
+fn resolve_window(windows: &HashMap<String, WindowId>, label: &str) -> Result<WindowId, Error> {
     windows
         .get(label)
         .copied()
@@ -759,7 +751,11 @@ mod tests {
         map.insert("main".to_string(), WebviewId(0));
         let ok = delivered(
             &mut map,
-            |_| Err::<(), _>(rattler_runtime::RuntimeError::Webview("script error".into())),
+            |_| {
+                Err::<(), _>(rattler_runtime::RuntimeError::Webview(
+                    "script error".into(),
+                ))
+            },
             webview_gone,
         );
         assert!(!ok);
@@ -778,19 +774,29 @@ mod tests {
 
         // Only the addressed window is reached.
         let mut seen = Vec::new();
-        let ok = targeted(&mut map, "settings", |webview| {
-            seen.push(webview);
-            Ok::<(), &str>(())
-        }, |_| false);
+        let ok = targeted(
+            &mut map,
+            "settings",
+            |webview| {
+                seen.push(webview);
+                Ok::<(), &str>(())
+            },
+            |_| false,
+        );
         assert_eq!(ok, Some(true));
         assert_eq!(seen, vec![WebviewId(1)]);
 
         // An unknown label never sends.
         let mut sent = false;
-        let ok = targeted(&mut map, "closed", |_| {
-            sent = true;
-            Ok::<(), &str>(())
-        }, |_| false);
+        let ok = targeted(
+            &mut map,
+            "closed",
+            |_| {
+                sent = true;
+                Ok::<(), &str>(())
+            },
+            |_| false,
+        );
         assert_eq!(ok, None);
         assert!(!sent);
 
@@ -806,7 +812,11 @@ mod tests {
         let ok = targeted(
             &mut map,
             "settings",
-            |_| Err::<(), _>(rattler_runtime::RuntimeError::Webview("script error".into())),
+            |_| {
+                Err::<(), _>(rattler_runtime::RuntimeError::Webview(
+                    "script error".into(),
+                ))
+            },
             webview_gone,
         );
         assert_eq!(ok, Some(false));
@@ -972,7 +982,14 @@ mod tests {
         assert!(validate_window_url("settings.html").is_ok());
         assert!(validate_window_url("deep/page.html?v=1").is_ok());
         assert!(validate_window_url("http://localhost:5173/").is_ok());
-        for bad in ["../secret.html", "a/../../b.html", "/index.html", "a//b.html", "C:/x", r"a\b.html"] {
+        for bad in [
+            "../secret.html",
+            "a/../../b.html",
+            "/index.html",
+            "a//b.html",
+            "C:/x",
+            r"a\b.html",
+        ] {
             assert!(validate_window_url(bad).is_err(), "{bad} must be rejected");
         }
         // `..` inside a name is not a traversal segment.
@@ -981,7 +998,10 @@ mod tests {
 
     #[test]
     fn dev_url_wins_over_embedded_assets() {
-        assert_eq!(webview_url(Some("http://localhost:5173")), "http://localhost:5173");
+        assert_eq!(
+            webview_url(Some("http://localhost:5173")),
+            "http://localhost:5173"
+        );
         assert_eq!(webview_url(None), "rattler://localhost/");
         assert_eq!(webview_url(Some("")), "rattler://localhost/");
     }
@@ -1005,7 +1025,10 @@ mod tests {
     #[test]
     fn dev_url_is_ignored_in_release() {
         let configured = Some("http://localhost:5173".to_string());
-        assert_eq!(dev_url(configured.clone(), true).as_deref(), Some("http://localhost:5173"));
+        assert_eq!(
+            dev_url(configured.clone(), true).as_deref(),
+            Some("http://localhost:5173")
+        );
         assert_eq!(dev_url(configured, false), None);
         assert_eq!(dev_url(None, true), None);
     }
@@ -1015,7 +1038,10 @@ mod tests {
         let dev = Some("http://localhost:5173");
         // The platform's real app origin, exactly, in any case.
         for origin in app_origins() {
-            assert!(trusted_origin(&format!("{origin}/index.html"), dev), "{origin}");
+            assert!(
+                trusted_origin(&format!("{origin}/index.html"), dev),
+                "{origin}"
+            );
             assert!(
                 trusted_origin(&origin.to_ascii_uppercase(), None),
                 "{origin}"

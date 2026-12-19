@@ -117,7 +117,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains("invalid permission") && err.to_string().contains("core:event:default"),
+            err.to_string().contains("invalid permission")
+                && err.to_string().contains("core:event:default"),
             "{err}"
         );
     }

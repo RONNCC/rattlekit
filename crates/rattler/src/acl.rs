@@ -30,7 +30,8 @@ impl Rule {
             .windows
             .iter()
             .map(|w| {
-                Pattern::new(w).map_err(|e| Error::capability(format!("bad window glob {w:?}: {e}")))
+                Pattern::new(w)
+                    .map_err(|e| Error::capability(format!("bad window glob {w:?}: {e}")))
             })
             .collect::<Result<_, _>>()?;
         let mut allow = HashSet::new();
@@ -118,10 +119,7 @@ impl Acl {
     /// `generate_context!` pairs them `(name, contents)`. A reference names a
     /// capability by file name (see [`capability_key`]); one missing from the
     /// table is an error naming it.
-    pub fn from_embedded(
-        embedded: &[(&str, &str)],
-        config: &Config,
-    ) -> Result<Self, Error> {
+    pub fn from_embedded(embedded: &[(&str, &str)], config: &Config) -> Result<Self, Error> {
         let mut rules = Vec::new();
         for entry in &config.app.security.capabilities {
             let rule = match entry {
@@ -137,9 +135,8 @@ impl Acl {
                                 "capability {stem} is not embedded at build time"
                             ))
                         })?;
-                    let cap: Capability = serde_json::from_str(text).map_err(|e| {
-                        Error::capability(format!("capability {stem}: {e}"))
-                    })?;
+                    let cap: Capability = serde_json::from_str(text)
+                        .map_err(|e| Error::capability(format!("capability {stem}: {e}")))?;
                     Rule::new(&cap)?
                 }
             };
@@ -251,8 +248,8 @@ mod tests {
 
     #[test]
     fn reference_forms_load_the_same_disk_and_embedded_capability() {
-        let dir = std::env::temp_dir()
-            .join(format!("rattler-acl-reference-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rattler-acl-reference-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let text = r#"{"identifier":"default","windows":["main"],"permissions":["allow-greet"]}"#;

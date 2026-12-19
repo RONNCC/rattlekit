@@ -12,6 +12,14 @@ use crate::app::AppHandle;
 #[cfg(feature = "wry")]
 use std::sync::Arc;
 
+/// One setup hook, run before the event loop starts.
+#[cfg(feature = "wry")]
+pub type SetupHook = Arc<dyn Fn(&AppHandle) + Send + Sync>;
+
+/// One exit hook, run after the worker drain.
+#[cfg(feature = "wry")]
+pub type ExitHook = Arc<dyn Fn(&Manager) + Send + Sync>;
+
 /// Assembles an [`App`] from a [`Context`], an invoke handler, state and an
 /// asset source.
 #[derive(Default)]
@@ -23,10 +31,10 @@ pub struct Builder {
     workers: Option<usize>,
     /// Exit hooks, run in registration order after the worker drain.
     #[cfg(feature = "wry")]
-    on_exit: Vec<Arc<dyn Fn(&Manager) + Send + Sync>>,
+    on_exit: Vec<ExitHook>,
     /// Setup hooks, run in registration order before the event loop starts.
     #[cfg(feature = "wry")]
-    on_setup: Vec<Arc<dyn Fn(&AppHandle) + Send + Sync>>,
+    on_setup: Vec<SetupHook>,
 }
 
 impl Builder {
@@ -201,7 +209,8 @@ mod tests {
     }
 
     fn capabilities_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("rattler-builder-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rattler-builder-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(

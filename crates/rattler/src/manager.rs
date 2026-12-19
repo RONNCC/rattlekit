@@ -30,7 +30,11 @@ impl Manager {
     /// The map lock is released before this returns, so holding the result
     /// while calling back into the manager cannot deadlock.
     pub fn try_state<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.lock().get(&TypeId::of::<T>())?.clone().downcast::<T>().ok()
+        self.lock()
+            .get(&TypeId::of::<T>())?
+            .clone()
+            .downcast::<T>()
+            .ok()
     }
 
     /// State by type. Panics when nothing of that type was added.
@@ -38,21 +42,25 @@ impl Manager {
     /// The panicking shortcut for [`try_state`](Self::try_state): prefer that
     /// one when the type may legitimately be absent.
     pub fn state<T: Send + Sync + 'static>(&self) -> Arc<T> {
-        self.try_state().unwrap_or_else(|| {
-            panic!("state of type `{}` not managed", std::any::type_name::<T>())
-        })
+        self.try_state()
+            .unwrap_or_else(|| panic!("state of type `{}` not managed", std::any::type_name::<T>()))
     }
 
     /// Run `f` with the state of type `T`. `None` when nothing of that type
     /// was added. No lock is held while `f` runs.
-    pub fn try_state_with<T: Send + Sync + 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+    pub fn try_state_with<T: Send + Sync + 'static, R>(
+        &self,
+        f: impl FnOnce(&T) -> R,
+    ) -> Option<R> {
         self.try_state::<T>().map(|value| f(&value))
     }
 
     // A poisoned lock only means some other thread panicked mid-insert; the
     // map itself is still consistent, so recover instead of failing the worker.
     fn lock(&self) -> std::sync::MutexGuard<'_, StateMap> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -90,7 +98,8 @@ mod tests {
         let second = m.state::<Counter>();
         assert_eq!(first.0 + second.0, 6);
         drop((first, second));
-        let nested = m.try_state_with::<Counter, _>(|c| m.try_state::<Counter>().map(|o| c.0 + o.0));
+        let nested =
+            m.try_state_with::<Counter, _>(|c| m.try_state::<Counter>().map(|o| c.0 + o.0));
         assert_eq!(nested, Some(Some(6)));
     }
 

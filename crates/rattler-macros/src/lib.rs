@@ -179,7 +179,10 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
     for input in &func.sig.inputs {
         match input {
             FnArg::Receiver(receiver) => {
-                return Err(syn::Error::new_spanned(receiver, "commands cannot take self"))
+                return Err(syn::Error::new_spanned(
+                    receiver,
+                    "commands cannot take self",
+                ))
             }
             FnArg::Typed(arg) => match &*arg.pat {
                 syn::Pat::Ident(pat) => params.push((pat.ident.clone(), (*arg.ty).clone())),
@@ -291,72 +294,6 @@ fn expand_context() -> syn::Result<TokenStream2> {
     Ok(quote! {
         ::rattler::Context::from_json(#raw, #assets, #capabilities)
     })
-}
-
-#[cfg(test)]
-mod command_tests {
-    use super::*;
-
-    fn expand(source: &str) -> String {
-        expand_with("", source)
-    }
-
-    fn expand_with(attr: &str, source: &str) -> String {
-        try_expand(attr, source).unwrap().to_string()
-    }
-
-    fn try_expand(attr: &str, source: &str) -> syn::Result<TokenStream2> {
-        expand_command(attr.parse().unwrap(), source.parse().unwrap())
-    }
-
-    #[test]
-    fn multi_arg_uses_an_object_payload_in_order() {
-        let output = expand("fn add(a: u32, b: u32) -> Result<u32, String> { Ok(a + b) }");
-        assert!(output.contains("struct __RattleraddArgs"), "{output}");
-        assert!(output.contains("a : u32 , b : u32"));
-        assert!(output.contains("fn add_impl"));
-        assert!(output.contains("fn add (invoke"));
-    }
-
-    #[test]
-    fn single_arg_is_the_payload() {
-        let output = expand("fn save(note: Note) -> Result<(), String> { Ok(()) }");
-        assert!(!output.contains("struct __RattlersaveArgs"));
-    }
-
-    #[test]
-    fn no_arg_command_ignores_the_payload() {
-        let output = expand("fn ping() -> Result<String, String> { Ok(String::new()) }");
-        assert!(output.contains("ping_impl ()"));
-    }
-
-    #[test]
-    fn visibility_is_kept_on_the_impl() {
-        let output = expand("pub fn add(a: u32) -> Result<u32, String> { Ok(a) }");
-        assert!(output.contains("pub fn add_impl"), "{output}");
-        assert!(output.contains("pub fn add (invoke"), "{output}");
-    }
-
-    #[test]
-    fn code_defaults_to_the_short_error_name() {
-        let output = expand("fn f() -> Result<(), a::b::LoadError> { Ok(()) }");
-        assert!(output.contains("type_name :: < a :: b :: LoadError >"), "{output}");
-    }
-
-    #[test]
-    fn code_attribute_overrides_the_error_name() {
-        let output = expand_with(
-            r#"code = "note_not_found""#,
-            "fn f() -> Result<(), a::LoadError> { Ok(()) }",
-        );
-        assert!(output.contains(r#"String :: from ("note_not_found")"#), "{output}");
-        assert!(!output.contains("type_name"), "{output}");
-    }
-
-    #[test]
-    fn unknown_attribute_argument_is_rejected() {
-        assert!(try_expand("nope = \"x\"", "fn f() -> Result<(), String> { Ok(()) }").is_err());
-    }
 }
 
 fn config_path() -> syn::Result<PathBuf> {
@@ -521,4 +458,76 @@ fn expand_handler(input: TokenStream2) -> syn::Result<TokenStream2> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    fn expand(source: &str) -> String {
+        expand_with("", source)
+    }
+
+    fn expand_with(attr: &str, source: &str) -> String {
+        try_expand(attr, source).unwrap().to_string()
+    }
+
+    fn try_expand(attr: &str, source: &str) -> syn::Result<TokenStream2> {
+        expand_command(attr.parse().unwrap(), source.parse().unwrap())
+    }
+
+    #[test]
+    fn multi_arg_uses_an_object_payload_in_order() {
+        let output = expand("fn add(a: u32, b: u32) -> Result<u32, String> { Ok(a + b) }");
+        assert!(output.contains("struct __RattleraddArgs"), "{output}");
+        assert!(output.contains("a : u32 , b : u32"));
+        assert!(output.contains("fn add_impl"));
+        assert!(output.contains("fn add (invoke"));
+    }
+
+    #[test]
+    fn single_arg_is_the_payload() {
+        let output = expand("fn save(note: Note) -> Result<(), String> { Ok(()) }");
+        assert!(!output.contains("struct __RattlersaveArgs"));
+    }
+
+    #[test]
+    fn no_arg_command_ignores_the_payload() {
+        let output = expand("fn ping() -> Result<String, String> { Ok(String::new()) }");
+        assert!(output.contains("ping_impl ()"));
+    }
+
+    #[test]
+    fn visibility_is_kept_on_the_impl() {
+        let output = expand("pub fn add(a: u32) -> Result<u32, String> { Ok(a) }");
+        assert!(output.contains("pub fn add_impl"), "{output}");
+        assert!(output.contains("pub fn add (invoke"), "{output}");
+    }
+
+    #[test]
+    fn code_defaults_to_the_short_error_name() {
+        let output = expand("fn f() -> Result<(), a::b::LoadError> { Ok(()) }");
+        assert!(
+            output.contains("type_name :: < a :: b :: LoadError >"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn code_attribute_overrides_the_error_name() {
+        let output = expand_with(
+            r#"code = "note_not_found""#,
+            "fn f() -> Result<(), a::LoadError> { Ok(()) }",
+        );
+        assert!(
+            output.contains(r#"String :: from ("note_not_found")"#),
+            "{output}"
+        );
+        assert!(!output.contains("type_name"), "{output}");
+    }
+
+    #[test]
+    fn unknown_attribute_argument_is_rejected() {
+        assert!(try_expand("nope = \"x\"", "fn f() -> Result<(), String> { Ok(()) }").is_err());
+    }
 }

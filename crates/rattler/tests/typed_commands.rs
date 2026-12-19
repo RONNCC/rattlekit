@@ -1,8 +1,8 @@
 //! End-to-end test of `#[rattler::command]` with `generate_handler!`:
 //! typed functions, a JSON payload, and the error mapping.
 
-use rattler::ipc::handle_raw;
 use rattler::command;
+use rattler::ipc::handle_raw;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -145,7 +145,9 @@ fn wrong_shape_payload_is_an_invalid_payload() {
 #[test]
 fn missing_field_is_an_invalid_payload() {
     let response = call(r#"{"id":4,"command":"add","payload":{"a":1}}"#);
-    assert!(response.starts_with(r##"window.__RATTLER__.resolve(4, false, JSON.parse("{\"error\":\"invalid payload: "##));
+    assert!(response.starts_with(
+        r##"window.__RATTLER__.resolve(4, false, JSON.parse("{\"error\":\"invalid payload: "##
+    ));
     assert!(response.contains("missing field `b`"), "{response}");
 }
 

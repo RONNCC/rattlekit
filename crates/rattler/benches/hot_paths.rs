@@ -74,7 +74,8 @@ fn bench_ipc(c: &mut Criterion) {
     let mut group = c.benchmark_group("ipc");
     group.measurement_time(Duration::from_secs(2));
 
-    let raw = r#"{"id":42,"command":"echo","payload":{"message":"hello","n":7,"tags":["a","b","c"]}}"#;
+    let raw =
+        r#"{"id":42,"command":"echo","payload":{"message":"hello","n":7,"tags":["a","b","c"]}}"#;
     group.bench_function("handle_raw echo", |b| {
         b.iter(|| black_box(handle_raw(&handler as &dyn CommandHandler, black_box(raw))));
     });
@@ -84,11 +85,21 @@ fn bench_ipc(c: &mut Criterion) {
     });
     let big_raw = serde_json::json!({"id": 7, "command": "echo", "payload": big}).to_string();
     group.bench_function("handle_raw 500-item payload", |b| {
-        b.iter(|| black_box(handle_raw(&handler as &dyn CommandHandler, black_box(&big_raw))));
+        b.iter(|| {
+            black_box(handle_raw(
+                &handler as &dyn CommandHandler,
+                black_box(&big_raw),
+            ))
+        });
     });
 
     group.bench_function("parse malformed", |b| {
-        b.iter(|| black_box(handle_raw(&handler as &dyn CommandHandler, black_box("not json"))));
+        b.iter(|| {
+            black_box(handle_raw(
+                &handler as &dyn CommandHandler,
+                black_box("not json"),
+            ))
+        });
     });
     group.finish();
 }
@@ -119,12 +130,18 @@ fn bench_ipc_pool(c: &mut Criterion) {
                 let pool = WorkerPool::new(workers, move |window: String, script: String| {
                     let _ = (window, tx.send(script));
                 });
-                let acl =
-                    Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
+                let acl = Arc::new(
+                    Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"),
+                );
                 let handler = Arc::new(handler as fn(Invoke) -> InvokeResponse);
                 b.iter(|| {
                     for _ in 0..4 {
-                        assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), raw.into()));
+                        assert!(pool.dispatch(
+                            handler.clone(),
+                            acl.clone(),
+                            "main".into(),
+                            raw.into()
+                        ));
                     }
                     for _ in 0..4 {
                         black_box(rx.recv().expect("response"));
@@ -140,7 +157,8 @@ fn bench_ipc_pool(c: &mut Criterion) {
         let pool = WorkerPool::new(2, move |window: String, script: String| {
             let _ = (window, tx.send(script));
         });
-        let acl = Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
+        let acl =
+            Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
         let handler = Arc::new(handler as fn(Invoke) -> InvokeResponse);
         b.iter(|| {
             assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), denied.into()));
@@ -154,7 +172,8 @@ fn bench_ipc_pool(c: &mut Criterion) {
         let pool = WorkerPool::new(2, move |window: String, script: String| {
             let _ = (window, tx.send(script));
         });
-        let acl = Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
+        let acl =
+            Arc::new(Acl::from_config(&acl_config(), std::path::Path::new(".")).expect("acl"));
         let handler = Arc::new(handler as fn(Invoke) -> InvokeResponse);
         b.iter(|| {
             assert!(pool.dispatch(handler.clone(), acl.clone(), "main".into(), big_raw.clone()));
