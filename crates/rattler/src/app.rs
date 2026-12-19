@@ -206,7 +206,11 @@ impl App {
             crate::event::set_emitter(Box::new(move |event: &crate::event::Event| {
                 let script = event.to_js();
                 let mut map = webviews.lock().expect("webview map lock");
-                if delivered(&mut map, |webview| wry.evaluate_script(webview, &script)) {
+                if delivered(
+                    &mut map,
+                    |webview| wry.evaluate_script(webview, &script),
+                    webview_gone,
+                ) {
                     Ok(())
                 } else {
                     Err(Error::Ipc("no frontend connected".into()))
@@ -224,9 +228,12 @@ impl App {
                     Some(webview) => {
                         if let Err(error) = wry.evaluate_script(webview, &script) {
                             eprintln!("rattler: failed to deliver ipc response: {error}");
-                            // The window closed: forget it so later
-                            // deliveries stop targeting a dead webview.
-                            map.remove(&window);
+                            // Only a webview the runtime no longer knows means
+                            // the window closed; a transient failure must not
+                            // evict a live window from the map.
+                            if webview_gone(&error) {
+                                map.remove(&window);
+                            }
                         }
                     }
                     None => eprintln!("rattler: no webview for window {window:?}, ipc response dropped"),
@@ -303,11 +310,19 @@ impl App {
     }
 }
 
-/// Delivers to every registered webview, dropping the ones the runtime no
-/// longer has (their window closed), and reports whether any was reached.
+/// Whether a delivery error means the webview no longer exists. The wry
+/// runtime reports a missing webview as `Webview("unknown webview N")`; any
+/// other error (a script error, GTK failure) is transient for the map.
+fn webview_gone(error: &rattler_runtime::RuntimeError) -> bool {
+    matches!(error, rattler_runtime::RuntimeError::Webview(message) if message.starts_with("unknown webview"))
+}
+
+/// Delivers to every registered webview, dropping only the ones the runtime
+/// no longer has (their window closed), and reports whether any was reached.
 fn delivered<E>(
     map: &mut HashMap<String, WebviewId>,
     mut send: impl FnMut(WebviewId) -> Result<(), E>,
+    gone: impl Fn(&E) -> bool,
 ) -> bool {
     let mut any = false;
     map.retain(|_, webview| match send(*webview) {
@@ -315,7 +330,7 @@ fn delivered<E>(
             any = true;
             true
         }
-        Err(_) => false,
+        Err(error) => !gone(&error),
     });
     any
 }
@@ -419,22 +434,37 @@ mod tests {
         // The runtime no longer knows webview 1: it is pruned, and 0 still
         // counts as delivered.
         let mut seen = Vec::new();
-        let ok = delivered(&mut map, |webview| {
-            seen.push(webview);
-            if webview == WebviewId(1) {
-                Err("unknown webview")
-            } else {
-                Ok(())
-            }
-        });
+        let ok = delivered(
+            &mut map,
+            |webview| {
+                seen.push(webview);
+                if webview == WebviewId(1) {
+                    Err("unknown webview")
+                } else {
+                    Ok(())
+                }
+            },
+            |error: &&str| *error == "unknown webview",
+        );
         assert!(ok);
         assert_eq!(seen.len(), 2);
         assert_eq!(map.get("main"), Some(&WebviewId(0)));
         assert!(!map.contains_key("closed"));
 
+        // A transient failure keeps the window; only a gone webview is pruned.
+        let mut map = HashMap::new();
+        map.insert("main".to_string(), WebviewId(0));
+        let ok = delivered(
+            &mut map,
+            |_| Err::<(), _>("script error"),
+            |error: &&str| *error == "unknown webview",
+        );
+        assert!(!ok);
+        assert_eq!(map.get("main"), Some(&WebviewId(0)));
+
         // Nothing left to deliver to.
         let mut empty = HashMap::new();
-        assert!(!delivered(&mut empty, |_| Ok::<(), ()>(())));
+        assert!(!delivered(&mut empty, |_| Ok::<(), ()>(()), |_: &()| false));
     }
 
     #[test]
