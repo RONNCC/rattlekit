@@ -26,6 +26,16 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
 
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test
+        run: node --test assets/bridge.test.mjs
+
   examples:
     runs-on: ubuntu-latest
     strategy:
