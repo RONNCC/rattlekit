@@ -101,10 +101,14 @@ unsafe extern "C" fn host_emit(
     if let Some(sink) = EVENT_SINK.get() {
         sink(event, payload);
     }
-    // Also reach the webview when the app runtime installed an emitter.
+    // Also reach the webview when the app runtime installed an emitter. The
+    // header promises 0 on success, so a webview failure is reported, not
+    // swallowed; invalid JSON still delivers as null but is not an error.
     let payload = serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
-    let _ = crate::event::emit_to_frontend(event, payload);
-    RATTLER_OK
+    match crate::event::emit_to_frontend(event, payload) {
+        Ok(()) => RATTLER_OK,
+        Err(_) => RATTLER_ERR,
+    }
 }
 
 /// Host `abi_version` callback.

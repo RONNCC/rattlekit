@@ -261,9 +261,7 @@ impl WorkerPool {
     {
         let deliver = Arc::clone(&self.deliver);
         self.submit(move || {
-            if let Some(response) = dispatch(&*handler, &acl, &window, &raw) {
-                deliver(window, response);
-            }
+            dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
         })
     }
 
@@ -303,6 +301,60 @@ impl Drop for WorkerPool {
     }
 }
 
+/// Dispatch one raw message on a worker and deliver its reply. A command
+/// panic would otherwise leave the frontend promise pending forever: the
+/// guard answers it with a backend error, then the pool logs the panic.
+fn dispatch_and_deliver<H: CommandHandler + ?Sized>(
+    handler: &H,
+    acl: &Acl,
+    window: &str,
+    raw: &str,
+    deliver: &Arc<Deliver>,
+) {
+    let guard = PanicReply {
+        deliver: Arc::clone(deliver),
+        window,
+        raw,
+        armed: std::sync::atomic::AtomicBool::new(true),
+    };
+    if let Some(response) = dispatch(handler, acl, window, raw) {
+        deliver(window.to_string(), response);
+    }
+    guard.disarm();
+}
+
+/// On drop without [`disarm`](Self::disarm), delivers a backend-error reply
+/// for the in-flight message so a panicking command never leaves the
+/// frontend promise pending.
+struct PanicReply<'a> {
+    deliver: Arc<Deliver>,
+    window: &'a str,
+    raw: &'a str,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl PanicReply<'_> {
+    fn disarm(&self) {
+        self.armed
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl Drop for PanicReply<'_> {
+    fn drop(&mut self) {
+        if !self.armed.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        // Only a panic drops this while armed, so the stack is unwinding.
+        let Some(invoke) = parse_invoke(self.raw) else {
+            return;
+        };
+        let response = Err(InvokeError::Backend);
+        self.deliver
+            .as_ref()(self.window.to_string(), format_response(invoke.id(), &response));
+    }
+}
+
 /// A `'static` handle that queues raw IPC messages on a pool's workers.
 #[derive(Clone)]
 pub struct SubmitHandle {
@@ -320,9 +372,7 @@ impl SubmitHandle {
         let deliver = Arc::clone(&self.deliver);
         self.sender
             .send(Command::Run(Box::new(move || {
-                if let Some(response) = dispatch(&*handler, &acl, &window, &raw) {
-                    deliver(window, response);
-                }
+                dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
             })))
             .is_ok()
     }
@@ -578,6 +628,23 @@ mod tests {
         finished
             .recv_timeout(Duration::from_secs(5))
             .expect("a panicking job killed its worker");
+        pool.shutdown();
+    }
+
+    #[test]
+    fn panicking_command_still_answers_the_frontend() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let pool = WorkerPool::new(1, move |_window: String, script: String| {
+            tx.send(script).unwrap();
+        });
+        let acl = Arc::new(acl_main_only());
+        let handler: Arc<fn(Invoke) -> InvokeResponse> = Arc::new(|_| panic!("boom"));
+        assert!(pool.dispatch(handler, acl, "main".into(), r#"{"id":5,"command":"echo","payload":null}"#.into()));
+        let reply = rx.recv_timeout(Duration::from_secs(5)).expect("no reply after a panic");
+        assert_eq!(
+            reply,
+            r#"window.__RATTLER__.resolve(5, false, {"error":"backend error"})"#
+        );
         pool.shutdown();
     }
 
