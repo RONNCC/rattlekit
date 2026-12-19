@@ -6,11 +6,14 @@ use serde_json::Value;
 
 use crate::error::Error;
 
-/// Where an event is delivered. 0.0.1 has no window addressing, so only `Any`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Where an event is delivered.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum EventTarget {
+    /// Every open window.
     #[default]
     Any,
+    /// Only the window with this label.
+    Window(String),
 }
 
 /// An event emitted to the frontend.
@@ -38,8 +41,15 @@ impl Event {
         &self.payload
     }
 
-    pub fn target(&self) -> EventTarget {
-        self.target
+    pub fn target(&self) -> &EventTarget {
+        &self.target
+    }
+
+    /// Targets this event at one window, by label. Emitting to a label that
+    /// is not open is an error, never a silent drop.
+    pub fn targeting(mut self, label: impl Into<String>) -> Self {
+        self.target = EventTarget::Window(label.into());
+        self
     }
 
     /// The JS that delivers this event: `window.__RATTLER__.emit(name, payload)`.
@@ -68,6 +78,13 @@ pub fn set_emitter(emitter: Emitter) {
 /// Returns an error when no webview is connected yet.
 pub fn emit_to_frontend(name: impl Into<String>, payload: Value) -> Result<(), Error> {
     deliver(EMITTER.get(), &Event::new(name, payload))
+}
+
+/// Emits an event to one window's webview, by label.
+///
+/// Returns an error when that window is not open.
+pub fn emit_to_window(label: &str, name: impl Into<String>, payload: Value) -> Result<(), Error> {
+    deliver(EMITTER.get(), &Event::new(name, payload).targeting(label))
 }
 
 fn deliver(emitter: Option<&Emitter>, event: &Event) -> Result<(), Error> {
@@ -102,6 +119,16 @@ mod tests {
         let emitter: Emitter = Box::new(|_: &Event| Err(Error::Ipc("webview gone".into())));
         let error = deliver(Some(&emitter), &Event::new("x", Value::Null)).unwrap_err();
         assert!(error.to_string().contains("webview gone"), "{error}");
+    }
+
+    #[test]
+    fn targeting_addresses_one_window() {
+        let event = Event::new("tick", Value::Null);
+        assert_eq!(event.target(), &EventTarget::Any);
+        let event = event.targeting("settings");
+        assert_eq!(event.target(), &EventTarget::Window("settings".into()));
+        // The JS is the same: the emitter picks the webview.
+        assert_eq!(event.to_js(), r#"window.__RATTLER__.emit("tick", null)"#);
     }
 
     #[test]

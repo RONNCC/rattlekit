@@ -32,10 +32,27 @@
   };
 
   window.rattler = {
-    invoke: function (command, payload) {
+    invoke: function (command, payload, options) {
+      var timeoutMs = options && options.timeoutMs !== undefined ? options.timeoutMs : 30000;
       return new Promise(function (resolve, reject) {
         var id = newId();
-        pending.set(id, { resolve: resolve, reject: reject });
+        var timer = null;
+        // Clear the timer and the pending entry on either outcome.
+        function settle(fn, value) {
+          if (timer !== null) clearTimeout(timer);
+          pending.delete(id);
+          fn(value);
+        }
+        pending.set(id, {
+          resolve: function (value) { settle(resolve, value); },
+          reject: function (error) { settle(reject, error); }
+        });
+        if (timeoutMs > 0) {
+          timer = setTimeout(function () {
+            if (!pending.has(id)) return;
+            settle(reject, { error: "invoke timed out", code: "timeout", command: command });
+          }, timeoutMs);
+        }
         window.ipc.postMessage(JSON.stringify({
           id: id,
           command: command,

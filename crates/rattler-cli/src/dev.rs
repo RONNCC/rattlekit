@@ -9,10 +9,32 @@ const RUST_INSTALL: &str = "https://rustup.rs";
 const RATTLE_INSTALL: &str =
     "https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source";
 
+/// What `rattler dev` must do about the Rattle backend before `cargo run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    /// No `backend/src/main.rt`: nothing to build.
+    None,
+    /// A backend exists, but this platform cannot link it: skip it.
+    Unsupported,
+    /// A backend exists on a platform that links it: build it.
+    Build,
+}
+
+/// Decide from whether the backend source exists and the target OS.
+fn backend_plan(has_backend: bool, os: &str) -> Backend {
+    match (has_backend, os) {
+        (false, _) => Backend::None,
+        (true, "linux") => Backend::Build,
+        (true, _) => Backend::Unsupported,
+    }
+}
+
 /// Build and run the app in debug mode.
 pub fn run(dev_url: Option<String>) -> Result<(), String> {
     let (config_path, config) = load_config()?;
-    let host = config_path.parent().unwrap_or(Path::new(".")).join("host");
+    let project = config_path.parent().unwrap_or(Path::new("."));
+    let host = project.join("host");
+    let backend = project.join("backend");
 
     require_tool(
         "Rust toolchain",
@@ -20,12 +42,31 @@ pub fn run(dev_url: Option<String>) -> Result<(), String> {
         "to build the host runtime and the app",
         RUST_INSTALL,
     )?;
-    require_tool(
-        "Rattle toolchain",
-        "rattle",
-        "to build the app backend (backend/src/main.rt)",
-        RATTLE_INSTALL,
-    )?;
+    match backend_plan(
+        backend.join("src/main.rt").is_file(),
+        std::env::consts::OS,
+    ) {
+        Backend::None => {}
+        Backend::Unsupported => eprintln!(
+            "rattler: backend/src/main.rt found but the Rattle backend links on Linux only; skipping the rattle toolchain check"
+        ),
+        Backend::Build => {
+            require_tool(
+                "Rattle toolchain",
+                "rattle",
+                "to build the app backend (backend/src/main.rt)",
+                RATTLE_INSTALL,
+            )?;
+            // The host build script does not invoke rattle, so rebuild here to
+            // avoid running a stale backend.
+            let status = Command::new("rattle")
+                .arg("build")
+                .current_dir(&backend)
+                .status()
+                .map_err(|e| format!("failed to run `rattle build` in `{}`: {e}", backend.display()))?;
+            exit_like(status, "rattle build")?;
+        }
+    }
 
     run_hook(&config.build.before_dev_command, "beforeDevCommand")?;
 
@@ -62,5 +103,18 @@ pub fn exit_like(status: std::process::ExitStatus, what: &str) -> Result<(), Str
             "{what} exited with {}",
             status.code().map_or("a signal".into(), |c| c.to_string())
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_plan_depends_on_backend_and_platform() {
+        assert_eq!(backend_plan(false, "linux"), Backend::None);
+        assert_eq!(backend_plan(false, "macos"), Backend::None);
+        assert_eq!(backend_plan(true, "linux"), Backend::Build);
+        assert_eq!(backend_plan(true, "macos"), Backend::Unsupported);
     }
 }

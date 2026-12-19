@@ -32,7 +32,7 @@ Dependency direction, top depends on bottom:
 
 A frontend call travels one way, and the reply comes back the same path:
 
-1. **ipc** (JS). The injected bridge (`assets/bridge.js`) exposes `window.rattler.invoke(command, payload)`, which posts `{id, command, payload}` as one JSON envelope with `window.ipc.postMessage`.
+1. **ipc** (JS). The injected bridge (`assets/bridge.js`) exposes `window.rattler.invoke(command, payload, options)`, which posts `{id, command, payload}` as one JSON envelope with `window.ipc.postMessage`.
 2. **ipc** (host). The host parses the envelope and looks up the command.
 3. **acl**. The allowlist is checked. A command that is not allowed is rejected with a generic error; `deny-` entries win over `allow-`.
 4. **backend**. The host calls `rattler_dispatch` in the Rattle backend over the C ABI (two-phase buffer, see [ABI.md](ABI.md)). The backend runs the handler and returns JSON. Backend calls are real only on Linux with the `backend` feature; elsewhere they return an unsupported error.

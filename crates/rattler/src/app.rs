@@ -183,7 +183,7 @@ impl App {
 
         // Window label -> its webview, filled as the runtime creates them.
         // IPC responses go to the webview of the window that sent the
-        // message; events go to every window (EventTarget has only `Any`).
+        // message; events go to every window, or to one by label.
         let webviews: Arc<Mutex<HashMap<String, WebviewId>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
@@ -200,20 +200,34 @@ impl App {
         };
 
         {
-            // Events evaluate in the webview of every open window.
+            // Events evaluate in the webview of their target window.
             let wry = wry.clone();
             let webviews = Arc::clone(&webviews);
             crate::event::set_emitter(Box::new(move |event: &crate::event::Event| {
                 let script = event.to_js();
                 let mut map = webviews.lock().expect("webview map lock");
-                if delivered(
-                    &mut map,
-                    |webview| wry.evaluate_script(webview, &script),
-                    webview_gone,
-                ) {
-                    Ok(())
-                } else {
-                    Err(Error::Ipc("no frontend connected".into()))
+                match event.target() {
+                    crate::event::EventTarget::Any => {
+                        if delivered(
+                            &mut map,
+                            |webview| wry.evaluate_script(webview, &script),
+                            webview_gone,
+                        ) {
+                            Ok(())
+                        } else {
+                            Err(Error::Ipc("no frontend connected".into()))
+                        }
+                    }
+                    crate::event::EventTarget::Window(label) => match targeted(
+                        &mut map,
+                        label,
+                        |webview| wry.evaluate_script(webview, &script),
+                        webview_gone,
+                    ) {
+                        Some(true) => Ok(()),
+                        Some(false) => Err(Error::Ipc("frontend disconnected".into())),
+                        None => Err(Error::Ipc(format!("unknown window {label:?}"))),
+                    },
                 }
             }));
         }
@@ -333,6 +347,27 @@ fn delivered<E>(
         Err(error) => !gone(&error),
     });
     any
+}
+
+/// Delivers to one window's webview, dropping it only when the runtime no
+/// longer has it. `None` when the label is not registered; `Some(false)` when
+/// its webview is gone or the send failed transiently.
+fn targeted<E>(
+    map: &mut HashMap<String, WebviewId>,
+    label: &str,
+    send: impl FnOnce(WebviewId) -> Result<(), E>,
+    gone: impl Fn(&E) -> bool,
+) -> Option<bool> {
+    let webview = *map.get(label)?;
+    match send(webview) {
+        Ok(()) => Some(true),
+        Err(error) => {
+            if gone(&error) {
+                map.remove(label);
+            }
+            Some(false)
+        }
+    }
 }
 
 /// Rejects empty or duplicate window labels: the webview map is keyed by
@@ -465,6 +500,39 @@ mod tests {
         // Nothing left to deliver to.
         let mut empty = HashMap::new();
         assert!(!delivered(&mut empty, |_| Ok::<(), ()>(()), |_: &()| false));
+    }
+
+    #[test]
+    fn targeting_delivers_to_one_window() {
+        let mut map = HashMap::new();
+        map.insert("main".to_string(), WebviewId(0));
+        map.insert("settings".to_string(), WebviewId(1));
+
+        // Only the addressed window is reached.
+        let mut seen = Vec::new();
+        let ok = targeted(&mut map, "settings", |webview| {
+            seen.push(webview);
+            Ok::<(), &str>(())
+        }, |_| false);
+        assert_eq!(ok, Some(true));
+        assert_eq!(seen, vec![WebviewId(1)]);
+
+        // An unknown label never sends.
+        let mut sent = false;
+        let ok = targeted(&mut map, "closed", |_| {
+            sent = true;
+            Ok::<(), &str>(())
+        }, |_| false);
+        assert_eq!(ok, None);
+        assert!(!sent);
+
+        // A gone webview is pruned; a transient failure keeps the window.
+        let ok = targeted(&mut map, "main", |_| Err::<(), _>("unknown webview"), |e: &&str| *e == "unknown webview");
+        assert_eq!(ok, Some(false));
+        assert!(!map.contains_key("main"));
+        let ok = targeted(&mut map, "settings", |_| Err::<(), _>("script error"), |e: &&str| *e == "unknown webview");
+        assert_eq!(ok, Some(false));
+        assert!(map.contains_key("settings"));
     }
 
     #[test]

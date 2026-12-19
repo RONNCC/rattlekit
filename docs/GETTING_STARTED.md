@@ -25,7 +25,7 @@ cd my-app
 rattler dev
 ```
 
-Builds the host and backend, then opens the app window. The CLI shells out to `cargo` and `rattle`.
+Builds the host and backend, then opens the app window. The CLI shells out to `cargo`, and to `rattle` only when there is a Rattle backend to build (`backend/src/main.rt`, Linux only).
 
 Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattler.json` at it, or pass `rattler dev --dev-url http://localhost:5173`. The host then loads that URL in the webview instead of the embedded assets, so hot reload works, and it still injects the IPC bridge. The dev origin is trusted exactly and only in debug builds: only that exact origin (scheme, host, port) is accepted for IPC, and the dev server is trusted as-is, so `build.devUrl` must stay `null` in anything you ship. `--dev-url` wins over `build.devUrl`. With neither set, the embedded frontend is served and must be built first.
 

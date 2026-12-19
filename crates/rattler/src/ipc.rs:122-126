@@ -1,0 +1,17 @@
+## Verdict
+Critical bug: IPC dispatch returns `None` for denied commands without sending error reply, causing frontend promises to hang indefinitely.
+
+## Findings
+**BLOCKER** rattler/crates/rattler/src/ipc.rs:122-126: `dispatch` function returns `None` for denied commands without sending error reply, causing frontend promises to hang indefinitely; should send error reply like `{"error": "command not found"}` instead.
+
+**MAJOR** rattler/crates/rattler/src/ipc.rs:47-52: `handle_raw` function lacks ACL check (benches/tests only) but real `dispatch` should validate commands; current implementation bypasses ACL enforcement for real requests.
+
+**MINOR** rattler/crates/rattler/src/abi.rs:30-37: Two-phase buffer protocol requires exact length matching; if backend changes size between phases without retry, could cause buffer overflow or truncation.
+
+**NIT** rattler/crates/rattler/src/acl.rs:103-106: `resolve` method uses `contains` on command strings which could match substrings (e.g. "greet" matching "greeting"); should use exact command names.
+
+**NIT** rattler/crates/rattler/src/assets.rs:67-73: `sanitize_path` handles Windows paths with backslashes but may miss mixed separators; could allow path traversal in some edge cases.
+
+**NIT** rattler/crates/rattler/src/acl.rs:23-26: `Rule::new` constructs patterns without validating glob syntax; malformed globs could cause panics during runtime.
+
+**NIT** rattler/crates/rattler/src/ipc.rs:156-159: `wrap_command` function lacks ACL check (intended for benches/tests only) but could be misused in production if called directly; should validate command handler scope.
