@@ -1,6 +1,6 @@
 # RattleKit
 
-A framework for building desktop apps with [Rattle](https://github.com/anthropics/rattle), in the spirit of Tauri: a Rust host runtime draws the window and webview, and your app backend is written in Rattle and linked over a C ABI.
+A framework for building desktop apps with [Rattle](https://github.com/anthropics/rattle), in the spirit of Tauri: a Rust host runtime draws the window and webview, and your app's commands run in the host, written in Rust today and in Rattle once the backend ABI is wired.
 
 > Status: **0.0.1 early work**. APIs change without notice.
 
@@ -22,10 +22,10 @@ Measured on 2026-12-18 (details, commands and caveats in [`docs/BENCHMARKS.md`](
 ```
 your app
 ├── ui/            HTML/CSS/JS frontend
-├── backend/       Rattle source (command handlers)
+├── backend/       Rattle source (not linked yet: the ABI is experimental)
 ├── capabilities/  what the webview may call
 ├── rattler.json   framework config
-└── host/          Rust binary that links the backend and opens the window
+└── host/          Rust binary that registers commands and opens the window
      │
      ├── rattler          app runtime: builder, IPC, assets, ACL, events
      ├── rattler-runtime  runtime-neutral trait layer (no wry)
@@ -33,7 +33,7 @@ your app
      └── rattler-cli      `rattler init|dev|build|doctor`
 ```
 
-Frontend code calls backend commands with `invoke("greet", {...})`. The backend replies with JSON, and may push events back to the webview.
+Frontend code calls host commands with `invoke("greet", {...})`. The host replies with JSON, and may push events back to the webview.
 
 Product name: **RattleKit**. Crates and the CLI binary keep the `rattler` prefix for now.
 
