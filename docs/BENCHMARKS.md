@@ -72,7 +72,8 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 
 Reading:
 
-- Asset serving no longer depends on file size: bodies are borrowed (`Cow::Borrowed`) and lookups go through a per-table hash index. Before that, a 2 MB asset cost 121 µs (a full copy per request) and a 120 KB one 2.0 µs; now both are ~0.5 µs, flat.
+- Asset serving no longer depends on file size: bodies are borrowed (`Cow::Borrowed`) and lookups are a binary search over the table `generate_context!` already sorts (no lock, no allocation). Before that, a 2 MB asset cost 121 µs (a full copy per request) and a 120 KB one 2.0 µs; now both are ~0.5 µs, flat.
+- End-to-end invoke round trip (page `window.rattler.invoke` -> bridge -> host worker -> handler -> host -> page promise), measured 2026-12-19 on the Instrument example: **median 105 µs, min 105 µs, max 125 µs** per call. WKWebView clamps `performance.now()` to 1 ms, so each sample is 200 sequential awaits (each waiting for its reply) divided by 200, 30 samples. That is about 100x the in-host IPC cost (~1.4 µs): the webview's message hop and the JS event loop dominate, as they do in any webview app.
 - A dev-dir miss costs 10x an embedded miss because it still touches the filesystem; embedded misses are pure in-memory comparisons.
 - IPC cost scales with payload size (JSON parse + re-serialize), not with message count: a small message is ~1.4 µs, so a 60 fps UI exchanging hundreds of messages per second spends well under a millisecond per frame in the host.
 - ACL resolution is tens of nanoseconds even with a glob-matched window and a deny rule, so enforcing it on every invoke is free. The glob-window row moved from 24.4 ns to 43.8 ns because the bench now matches a real glob window (`set*` against `settings`) instead of a literal one.
