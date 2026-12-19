@@ -27,7 +27,14 @@
     },
     emit: function (name, payload) {
       var subs = listeners.get(name);
-      if (subs) subs.forEach(function (cb) { cb(payload); });
+      if (subs) subs.forEach(function (cb) {
+        try {
+          cb(payload);
+        } catch (e) {
+          // Rethrow asynchronously so one listener's throw does not abort the rest.
+          setTimeout(function () { throw e; }, 0);
+        }
+      });
     }
   };
 

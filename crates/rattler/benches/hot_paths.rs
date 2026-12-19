@@ -164,7 +164,7 @@ fn bench_ipc_pool(c: &mut Criterion) {
     group.finish();
 }
 
-/// One capability for window `main`: allow `greet` and `secret`, deny `secret`.
+/// One capability for windows `main` and `set*`: allow `greet` and `secret`, deny `secret`.
 fn acl_config() -> Config {
     serde_json::from_str(
         r#"{
@@ -176,7 +176,7 @@ fn acl_config() -> Config {
             "security": {
               "capabilities": [{
                 "identifier": "bench",
-                "windows": ["main"],
+                "windows": ["main", "set*"],
                 "permissions": ["allow-greet", "allow-secret", "deny-secret"]
               }]
             }
@@ -192,7 +192,8 @@ fn bench_acl(c: &mut Criterion) {
     let mut group = c.benchmark_group("acl");
     group.measurement_time(Duration::from_secs(2));
     for (label, window, command) in [
-        ("allow hit", "main", "greet"),
+        // `settings` matches the capability's `set*` window glob.
+        ("allow hit", "settings", "greet"),
         ("deny win", "main", "secret"),
         ("miss", "main", "other"),
     ] {

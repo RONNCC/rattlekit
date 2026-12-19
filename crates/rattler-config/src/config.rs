@@ -17,7 +17,9 @@ pub struct Config {
     /// Allowed so editors can validate the file; ignored when loading.
     #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
+    #[serde(default = "default_product_name")]
     pub product_name: String,
+    #[serde(default = "default_version")]
     pub version: String,
     pub identifier: String,
     #[serde(default)]
@@ -73,6 +75,14 @@ pub struct BundleConfig {
     pub targets: String,
     #[serde(default)]
     pub icon: Vec<String>,
+}
+
+fn default_product_name() -> String {
+    "Rattler App".into()
+}
+
+fn default_version() -> String {
+    "0.0.0".into()
 }
 
 impl Default for BundleConfig {
@@ -190,6 +200,16 @@ mod tests {
         let w: WindowConfig =
             serde_json::from_str(r#"{"minWidth": 640, "minHeight": 420}"#).unwrap();
         assert_eq!((w.min_width, w.min_height), (Some(640), Some(420)));
+    }
+
+    #[test]
+    fn minimal_config_uses_schema_defaults() {
+        let c: Config = serde_json::from_str(r#"{"identifier": "com.a.b"}"#).unwrap();
+        assert_eq!(c.product_name, "Rattler App");
+        assert_eq!(c.version, "0.0.0");
+        assert_eq!(c.build, BuildConfig::default());
+        assert_eq!(c.app, AppConfig::default());
+        assert_eq!(c.bundle, BundleConfig::default());
     }
 
     #[test]

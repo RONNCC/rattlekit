@@ -34,16 +34,20 @@ The injected bridge exposes exactly two calls:
 
 ```js
 window.rattler = {
-  invoke(command, payload),   // Promise resolving to the handler result
-  listen(event, cb),          // subscribe cb(payload) to backend events
+  invoke(command, payload, options),   // Promise resolving to the handler result
+  listen(event, cb),                  // subscribe cb(payload) to backend events
 }
 ```
+
+`invoke` options:
+
+- `timeoutMs`: how long to wait before rejecting with `{ error: "invoke timed out", code: "timeout", command }`. Default 30000. `0` disables the timeout.
 
 `window.__RATTLER__.resolve` and `window.__RATTLER__.emit` are the low-level hooks the host calls; app code uses `window.rattler`.
 
 ## Error shape
 
-A failed call resolves with `ok = false` and an error object:
+A failed call rejects the promise with an error object:
 
 ```json
 { "error": "message" }

@@ -131,6 +131,9 @@ struct Shared {
 #[derive(Default)]
 struct MainState {
     windows: HashMap<u32, WindowState>,
+    /// The app's window-label -> webview map, pruned as windows close. Workers
+    /// only post their sends, so a closed window is never noticed there.
+    webviews: Option<Arc<Mutex<HashMap<String, WebviewId>>>>,
 }
 
 struct WindowState {
@@ -383,6 +386,7 @@ pub struct WryRuntime {
     shared: Arc<Shared>,
     backend: Arc<WryBackend>,
     handle: RuntimeHandle,
+    webviews: Option<Arc<Mutex<HashMap<String, WebviewId>>>>,
 }
 
 impl WryRuntime {
@@ -393,6 +397,13 @@ impl WryRuntime {
             runtime: self.handle.clone(),
             backend: self.backend.clone(),
         }
+    }
+
+    /// Tracks the app's window-label -> webview map, so a closed window's
+    /// label is dropped from it when the window goes away.
+    pub fn track_webviews(mut self, webviews: Arc<Mutex<HashMap<String, WebviewId>>>) -> Self {
+        self.webviews = Some(webviews);
+        self
     }
 }
 
@@ -417,6 +428,7 @@ impl Runtime for WryRuntime {
             shared,
             backend,
             handle,
+            webviews: None,
         }
     }
 
@@ -433,8 +445,10 @@ impl Runtime for WryRuntime {
             event_loop,
             shared,
             handle,
+            webviews,
             ..
         } = self;
+        MAIN.with(|main| main.borrow_mut().webviews = webviews);
         let proxy = shared.proxy.clone();
 
         callback(&handle)?;
@@ -447,6 +461,9 @@ impl Runtime for WryRuntime {
         // tao's `run` never returns: the loop exits the process. Window and
         // webview failures after this point post `Exit` through the proxy.
         event_loop.run(move |event, target, control_flow| {
+            // Every source of an exit request funnels into `exit`, applied
+            // once at the end of the event: closing the last window must end
+            // the loop.
             let mut exit = MAIN
                 .with(|main| {
                     drain_pending(&shared, &proxy, target, &mut main.borrow_mut())
@@ -458,7 +475,7 @@ impl Runtime for WryRuntime {
                 Event::UserEvent(RuntimeEvent::Wake) => {}
                 Event::UserEvent(RuntimeEvent::Exit) => *control_flow = ControlFlow::Exit,
                 Event::UserEvent(RuntimeEvent::Command(command)) => {
-                    apply_command(command, target)
+                    exit |= apply_command(command, target)
                 }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
@@ -467,9 +484,17 @@ impl Runtime for WryRuntime {
                 } => {
                     let remaining = MAIN.with(|main| {
                         let mut state = main.borrow_mut();
+                        let closed = state
+                            .windows
+                            .iter()
+                            .find(|(_, entry)| entry.window.id() == window_id)
+                            .map(|(_, entry)| entry.label.clone());
                         state
                             .windows
                             .retain(|_, entry| entry.window.id() != window_id);
+                        if let Some(label) = closed {
+                            forget_webviews(&state, &label);
+                        }
                         state.windows.len()
                     });
                     exit |= exits_after_close(remaining);
@@ -488,16 +513,19 @@ fn exits_after_close(remaining: usize) -> bool {
     remaining == 0
 }
 
-/// Applies every queued item. A failed window or webview creation is fatal for
-/// the app (nothing can be shown), so it is reported and the loop is asked to
-/// exit instead of idling forever; a failed script evaluation is only logged.
+/// Applies every queued item; returns whether the event loop should exit
+/// (the last window was closed). A failed window or webview creation is fatal
+/// for the app (nothing can be shown), so it is reported and the loop is asked
+/// to exit instead of idling forever; a failed script evaluation is only
+/// logged.
 fn drain_pending(
     shared: &Shared,
     proxy: &EventLoopProxy<RuntimeEvent>,
     target: &EventLoopWindowTarget<RuntimeEvent>,
     state: &mut MainState,
-) -> Result<(), RuntimeError> {
+) -> Result<bool, RuntimeError> {
     let mut failure = None;
+    let mut exit = false;
     loop {
         let Ok(items) = drain_queue(&shared.pending) else {
             return Err(lock_error());
@@ -512,11 +540,14 @@ fn drain_pending(
                 item,
                 Pending::CreateWindow { .. } | Pending::CreateWebview { .. }
             );
-            if let Err(error) = apply_pending(item, target, state) {
-                if fatal {
-                    failure.get_or_insert(error);
-                } else {
-                    eprintln!("rattler: {error}");
+            match apply_pending(item, target, state) {
+                Ok(closed) => exit |= closed,
+                Err(error) => {
+                    if fatal {
+                        failure.get_or_insert(error);
+                    } else {
+                        eprintln!("rattler: {error}");
+                    }
                 }
             }
         }
@@ -525,30 +556,36 @@ fn drain_pending(
         let _ = proxy.send_event(RuntimeEvent::Exit);
         return Err(error);
     }
-    Ok(())
+    Ok(exit)
 }
 
+/// Applies one queued item; returns whether the event loop should exit.
 fn apply_pending(
     item: Pending,
     target: &EventLoopWindowTarget<RuntimeEvent>,
     state: &mut MainState,
-) -> Result<(), RuntimeError> {
+) -> Result<bool, RuntimeError> {
     match item {
-        Pending::CreateWindow { id, attrs } => create_window(id, attrs, target, state),
-        Pending::CreateWebview { id, window, attrs } => create_webview(id, window, attrs, state),
-        Pending::EvaluateScript { webview, js } => evaluate_script(webview, &js, state),
-        Pending::SetWindowTitle { window, title } => set_window_title(window, &title, state),
-        Pending::FocusWindow { window } => focus_window(window, state),
-        // The run loop exits once no window remains, so the result is dropped.
-        Pending::CloseWindow { window } => close_window(window, state).map(|_| ()),
+        Pending::CreateWindow { id, attrs } => create_window(id, attrs, target, state).map(|_| false),
+        Pending::CreateWebview { id, window, attrs } => {
+            create_webview(id, window, attrs, state).map(|_| false)
+        }
+        Pending::EvaluateScript { webview, js } => evaluate_script(webview, &js, state).map(|_| false),
+        Pending::SetWindowTitle { window, title } => {
+            set_window_title(window, &title, state).map(|_| false)
+        }
+        Pending::FocusWindow { window } => focus_window(window, state).map(|_| false),
+        // Closing the last window must end the loop, not just remove it.
+        Pending::CloseWindow { window } => close_window(window, state),
         Pending::Task(task) => {
             task();
-            Ok(())
+            Ok(false)
         }
     }
 }
 
-fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<RuntimeEvent>) {
+/// Applies one posted command; returns whether the event loop should exit.
+fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<RuntimeEvent>) -> bool {
     match command {
         RuntimeCommand::CreateWindow { id, attrs, reply } => {
             let result = MAIN
@@ -587,13 +624,20 @@ fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<Runtime
             }
         }
         RuntimeCommand::CloseWindow { window, reply } => {
-            let result = MAIN
-                .with(|main| close_window(window, &mut main.borrow_mut()))
-                .map(|_| ());
-            let _ = reply.send(result);
+            let result = MAIN.with(|main| close_window(window, &mut main.borrow_mut()));
+            match result {
+                Ok(exit) => {
+                    let _ = reply.send(Ok(()));
+                    return exit;
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            }
         }
         RuntimeCommand::Task(task) => task(),
     }
+    false
 }
 
 fn create_window(
@@ -769,7 +813,19 @@ fn focus_window(id: u32, state: &mut MainState) -> Result<(), RuntimeError> {
 /// Closes window `id`; returns whether the event loop should exit. The
 /// webviews drop before the window because of `WindowState`'s field order.
 fn close_window(id: u32, state: &mut MainState) -> Result<bool, RuntimeError> {
-    take_window(&mut state.windows, id)
+    let label = state.windows.get(&id).map(|entry| entry.label.clone());
+    let exit = take_window(&mut state.windows, id)?;
+    if let Some(label) = label {
+        forget_webviews(state, &label);
+    }
+    Ok(exit)
+}
+
+/// Drops `label` from the app's webview map, when the runtime tracks one.
+fn forget_webviews(state: &MainState, label: &str) {
+    if let Some(webviews) = &state.webviews {
+        webviews.lock().expect("webview map lock").remove(label);
+    }
 }
 
 fn evaluate_script(webview: u32, js: &str, state: &MainState) -> Result<(), RuntimeError> {
@@ -880,6 +936,14 @@ mod tests {
     fn closing_last_window_exits() {
         assert!(exits_after_close(0));
         assert!(!exits_after_close(1));
+    }
+
+    #[test]
+    fn closing_the_last_window_reports_exit() {
+        // A close that leaves no window behind must ask the loop to exit.
+        let mut windows = HashMap::from([(0u32, "a"), (1, "b")]);
+        assert!(!take_window(&mut windows, 0).expect("window 0 exists"));
+        assert!(take_window(&mut windows, 1).expect("window 1 exists"));
     }
 
     #[test]

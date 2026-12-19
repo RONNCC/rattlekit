@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use rattler_config::config::Config;
 
+#[cfg(feature = "wry")]
+use rattler_runtime::{RuntimeHandle, WindowId};
 use rattler_runtime::WebviewId;
 
 use crate::acl::Acl;
@@ -112,6 +114,10 @@ impl App {
 
     /// Shared state for commands, as registered with
     /// [`Builder::manage`](crate::Builder::manage).
+    ///
+    /// While the app runs, it also holds an [`AppHandle`] (keyed by type), so
+    /// a command can resize, retitle, focus or close a window by label with
+    /// `manager.state::<AppHandle>()`.
     pub fn manager(&self) -> &Arc<Manager> {
         &self.manager
     }
@@ -151,8 +157,7 @@ impl App {
             config,
             invoke_handler,
             asset_resolver,
-            // Commands reach the state through the handler, which captured it.
-            manager: _,
+            manager,
             acl,
         } = self;
         // `rattler dev` exports the dev server URL; `build.devUrl` is the
@@ -186,9 +191,21 @@ impl App {
         // message; events go to every window, or to one by label.
         let webviews: Arc<Mutex<HashMap<String, WebviewId>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        // Window label -> its window, so commands can address a window by
+        // label. Kept next to the webview map: both are filled as windows
+        // are created.
+        let window_ids: Arc<Mutex<HashMap<String, WindowId>>> =
+            Arc::new(Mutex::new(HashMap::new()));
 
-        let runtime = WryRuntime::new();
+        let runtime = WryRuntime::new().track_webviews(Arc::clone(&webviews));
+        let window_handle = runtime.handle();
         let wry = runtime.wry_handle();
+        // Registered before the loop starts, so a command dispatched from
+        // the first page load already finds it.
+        manager.add_state(AppHandle {
+            handle: window_handle,
+            windows: Arc::clone(&window_ids),
+        });
 
         let assets_config = Arc::clone(&config);
         let assets_resolver = Arc::clone(&resolver);
@@ -312,6 +329,10 @@ impl App {
                             .with_resizable(window.resizable)
                             .with_min_size(window.min_width, window.min_height),
                     )?;
+                    window_ids
+                        .lock()
+                        .expect("window map lock")
+                        .insert(window.label.clone(), window_id);
                     let webview_id = handle.create_webview(window_id, webview_attrs())?;
                     webviews_for_run
                         .lock()
@@ -322,6 +343,62 @@ impl App {
             })
             .map_err(Error::from)
     }
+}
+
+/// A handle to the running app's windows, managed for commands.
+///
+/// Resolves window labels to runtime ids and forwards window operations to
+/// the runtime. Window creation stays with the app's `run`, so the maps here
+/// only ever describe windows that already exist.
+#[cfg(feature = "wry")]
+pub struct AppHandle {
+    handle: RuntimeHandle,
+    windows: Arc<Mutex<HashMap<String, WindowId>>>,
+}
+
+#[cfg(feature = "wry")]
+impl AppHandle {
+    /// The window id of `label`, or an error naming the unknown label.
+    fn window(&self, label: &str) -> Result<WindowId, Error> {
+        resolve_window(&self.windows.lock().expect("window map lock"), label)
+    }
+
+    /// Changes the title of the window `label`.
+    pub fn set_title(&self, label: &str, title: &str) -> Result<(), Error> {
+        self.handle
+            .set_window_title(self.window(label)?, title)
+            .map_err(Error::from)
+    }
+
+    /// Gives the window `label` focus.
+    pub fn focus(&self, label: &str) -> Result<(), Error> {
+        self.handle.focus_window(self.window(label)?);
+        Ok(())
+    }
+
+    /// Closes the window `label`, ending the app when it was the last one.
+    pub fn close(&self, label: &str) -> Result<(), Error> {
+        let id = self.window(label)?;
+        // Drop the label first: the window is going away, so events and
+        // commands must stop finding it even before the loop applies it.
+        self.windows
+            .lock()
+            .expect("window map lock")
+            .remove(label);
+        self.handle.close_window(id).map_err(Error::from)
+    }
+}
+
+/// The window id of `label` in `windows`, or an error naming the label.
+#[cfg(feature = "wry")]
+fn resolve_window(
+    windows: &HashMap<String, WindowId>,
+    label: &str,
+) -> Result<WindowId, Error> {
+    windows
+        .get(label)
+        .copied()
+        .ok_or_else(|| Error::Runtime(format!("unknown window {label:?}")))
 }
 
 /// Whether a delivery error means the webview no longer exists. The wry
@@ -598,6 +675,19 @@ mod tests {
         assert!(!trusted_origin("https://example.com/", dev));
         // Production: only the app origin.
         assert!(!trusted_origin("http://localhost:5173/", None));
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
+    fn window_labels_resolve_to_runtime_ids() {
+        let windows = HashMap::from([
+            ("main".to_string(), WindowId(0)),
+            ("settings".to_string(), WindowId(1)),
+        ]);
+        assert_eq!(resolve_window(&windows, "main").unwrap(), WindowId(0));
+        assert_eq!(resolve_window(&windows, "settings").unwrap(), WindowId(1));
+        assert!(resolve_window(&windows, "closed").is_err());
+        assert!(resolve_window(&HashMap::new(), "main").is_err());
     }
 
     #[test]

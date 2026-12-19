@@ -35,7 +35,7 @@ Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattler.jso
 rattler build
 ```
 
-Produces a release build of the host binary (`cargo build --release`) with the backend linked in where supported (Linux). 0.0.1 has no bundling or installers.
+Produces a release build of the host binary (`cargo build --release`). It does not link a Rattle backend: the C ABI is experimental and not wired in 0.0.1, which dispatches only to Rust commands. 0.0.1 has no bundling or installers.
 
 ## Check your machine
 

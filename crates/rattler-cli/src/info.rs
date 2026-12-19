@@ -72,10 +72,11 @@ pub fn run_hook(command: &str, label: &str) -> Result<(), String> {
     }
 }
 
-/// Directory `frontendDist` points at. It is relative to `host/`, like
-/// `src-tauri` in Tauri, so `"../ui"` means `<project>/ui`.
+/// Directory `frontendDist` points at, resolved from the config directory
+/// like `generate_context!` and `rattler_build`, so `"ui"` means
+/// `<project>/ui`.
 pub fn frontend_dir(config_path: &Path, config: &Config) -> PathBuf {
-    let base = config_path.parent().unwrap_or(Path::new(".")).join("host");
+    let base = config_path.parent().unwrap_or(Path::new("."));
     base.join(&config.build.frontend_dist)
 }
 

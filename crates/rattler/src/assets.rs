@@ -16,7 +16,7 @@ use percent_encoding::percent_decode_str;
 pub const BRIDGE_JS: &str = include_str!("../../../assets/bridge.js");
 
 /// Builtin strict CSP used when the app config sets no `csp`.
-pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost";
+pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'";
 
 /// Canonical roots for `DevDir`, one per configured root. A single global
 /// root would be wrong as soon as a second resolver points elsewhere.
@@ -53,16 +53,19 @@ fn embedded_lookup(
     index.get(rel).copied()
 }
 
-/// Canonicalize a `DevDir` root at most once per distinct root path.
+/// Canonicalize a `DevDir` root, caching only successes. A miss is retried:
+/// the root may be created after the first request.
 fn dev_root(root: &Path) -> Option<PathBuf> {
     let cache = DEV_ROOTS.get_or_init(Default::default);
     // A poisoned lock still holds a valid map: keep serving from it.
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(canonical) = cache.get(root) {
-        return canonical.clone();
+    if let Some(Some(canonical)) = cache.get(root) {
+        return Some(canonical.clone());
     }
     let canonical = root.canonicalize().ok();
-    cache.insert(root.to_path_buf(), canonical.clone());
+    if canonical.is_some() {
+        cache.insert(root.to_path_buf(), canonical.clone());
+    }
     canonical
 }
 
@@ -179,17 +182,12 @@ fn serve(
             ("X-Content-Type-Options".into(), "nosniff".into()),
             (
                 "Cache-Control".into(),
-                if embedded && html {
-                    // The entry HTML must revalidate: otherwise an upgraded
-                    // binary keeps serving the old index.html from the
-                    // webview cache forever.
+                if embedded {
+                    // Embedded assets ship unhashed (`main.js`), so an app
+                    // update could keep serving stale bytes from the webview
+                    // cache. Revalidate every time: the bytes are in memory,
+                    // so a 304 costs nothing.
                     "no-cache"
-                } else if embedded {
-                    // Other embedded assets ship with the binary. They are
-                    // cached forever because a bundled asset whose content
-                    // changes also changes its name, and that name change is
-                    // what busts the cache.
-                    "public, max-age=31536000, immutable"
                 } else {
                     // DevDir files change on disk: never cache them.
                     "no-store"
@@ -301,7 +299,10 @@ fn mime_for(path: &str) -> Cow<'static, str> {
         ("txt", "text/plain; charset=utf-8"),
         ("woff2", "font/woff2"),
     ];
-    let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+    // The extension comes from the last segment only: a dotted directory
+    // (`/v1.2/app`) must not decide the type of an extensionless file.
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     if let Some(mime) = KNOWN
         .iter()
         .find(|(known, _)| ext.eq_ignore_ascii_case(known))
@@ -398,10 +399,7 @@ mod tests {
             header(&response, "Content-Type"),
             Some("text/javascript; charset=utf-8")
         );
-        assert_eq!(
-            header(&response, "Cache-Control"),
-            Some("public, max-age=31536000, immutable")
-        );
+        assert_eq!(header(&response, "Cache-Control"), Some("no-cache"));
         assert_eq!(header(&response, "X-Content-Type-Options"), Some("nosniff"));
         assert_eq!(header(&response, "Content-Security-Policy"), None);
     }
@@ -435,13 +433,10 @@ mod tests {
     }
 
     #[test]
-    fn cache_policy_revalidates_html() {
-        // index.html must never be pinned: an upgraded binary revalidates it.
+    fn cache_policy_revalidates_everything_embedded() {
+        // Unhashed embedded names: an upgraded binary must revalidate both.
         assert_eq!(header(&get("/index.html"), "Cache-Control"), Some("no-cache"));
-        assert_eq!(
-            header(&get("/main.js"), "Cache-Control"),
-            Some("public, max-age=31536000, immutable")
-        );
+        assert_eq!(header(&get("/main.js"), "Cache-Control"), Some("no-cache"));
     }
 
     #[test]
@@ -475,6 +470,13 @@ mod tests {
         assert_eq!(mime_for("/x.txt"), "text/plain; charset=utf-8");
         assert_eq!(mime_for("/x.woff2"), "font/woff2");
         assert_eq!(mime_for("/x.bin"), "application/octet-stream");
+    }
+
+    #[test]
+    fn mime_uses_last_segment_only() {
+        // A dotted directory must not decide the type of its files.
+        assert_eq!(mime_for("/v1.2/app"), "application/octet-stream");
+        assert_eq!(mime_for("/v1.2/app.js"), "text/javascript; charset=utf-8");
     }
 
     #[test]
@@ -528,10 +530,7 @@ mod tests {
             header(&response, "Content-Type"),
             Some("text/javascript; charset=utf-8")
         );
-        assert_eq!(
-            header(&response, "Cache-Control"),
-            Some("public, max-age=31536000, immutable")
-        );
+        assert_eq!(header(&response, "Cache-Control"), Some("no-cache"));
         assert!(response.body.is_empty());
     }
 
@@ -605,5 +604,31 @@ mod tests {
         assert_eq!(request(&first), "<html>first</html>");
 
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn dev_root_appearing_later_is_served() {
+        // A root missing on the first request must not be cached as a 404.
+        let root = std::env::temp_dir().join(format!(
+            "rattler-assets-late-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let request = || {
+            handle(
+                &AssetRequest::new("GET", "localhost", "/index.html"),
+                &AssetResolver::DevDir(root.clone()),
+                &config(None),
+            )
+        };
+        assert_eq!(request().status, 404);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.html"), "<html>late</html>").unwrap();
+        assert_eq!(request().text(), "<html>late</html>");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
