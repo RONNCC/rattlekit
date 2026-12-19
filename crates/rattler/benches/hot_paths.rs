@@ -4,7 +4,7 @@
 use std::hint::black_box;
 use std::time::Duration;
 
-use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
+use criterion::{criterion_group, criterion_main, Criterion};
 use rattler::acl::Acl;
 use rattler::assets::{handle, AssetRequest, AssetResolver};
 use rattler::ipc::{handle_raw, CommandHandler, Invoke, InvokeError, InvokeResponse};
@@ -92,12 +92,43 @@ fn bench_ipc(c: &mut Criterion) {
     group.finish();
 }
 
+/// One capability for window `main`: allow `greet` and `secret`, deny `secret`.
+fn acl_config() -> Config {
+    serde_json::from_str(
+        r#"{
+          "identifier": "com.example.bench",
+          "version": "0.0.1",
+          "productName": "Bench",
+          "app": {
+            "windows": [{ "label": "main", "title": "Bench" }],
+            "security": {
+              "capabilities": [{
+                "identifier": "bench",
+                "windows": ["main"],
+                "permissions": ["allow-greet", "allow-secret", "deny-secret"]
+              }]
+            }
+          }
+        }"#,
+    )
+    .expect("bench acl config")
+}
+
 fn bench_acl(c: &mut Criterion) {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let acl = Acl::from_config(&config(), &dir).expect("acl");
-    c.bench_function("acl resolve miss", |b| {
-        b.iter(|| black_box(acl.resolve(black_box("main"), black_box("greet"))));
-    });
+    let acl = Acl::from_config(&acl_config(), &dir).expect("acl");
+    let mut group = c.benchmark_group("acl");
+    group.measurement_time(Duration::from_secs(2));
+    for (label, window, command) in [
+        ("allow hit", "main", "greet"),
+        ("deny win", "main", "secret"),
+        ("miss", "main", "other"),
+    ] {
+        group.bench_function(label, |b| {
+            b.iter(|| black_box(acl.resolve(black_box(window), black_box(command))));
+        });
+    }
+    group.finish();
 }
 
 criterion_group!(benches, bench_assets, bench_ipc, bench_acl);

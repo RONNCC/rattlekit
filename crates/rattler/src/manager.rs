@@ -1,4 +1,4 @@
-//! Manages windows, webviews and state.
+//! Type-keyed application state shared by the app and its commands.
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;

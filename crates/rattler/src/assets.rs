@@ -6,8 +6,9 @@
 //! leave the configured root.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use percent_encoding::percent_decode_str;
 
@@ -17,9 +18,22 @@ pub const BRIDGE_JS: &str = include_str!("../../../assets/bridge.js");
 /// Builtin strict CSP used when the app config sets no `csp`.
 pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost";
 
-/// Canonical root for `DevDir`, resolved once. The repo already assumes one
-/// app per process (see `event::EMITTER`), so a single cache is enough.
-static DEV_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+/// Canonical roots for `DevDir`, one per configured root. A single global
+/// root would be wrong as soon as a second resolver points elsewhere.
+static DEV_ROOTS: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
+
+/// Canonicalize a `DevDir` root at most once per distinct root path.
+fn dev_root(root: &Path) -> Option<PathBuf> {
+    let cache = DEV_ROOTS.get_or_init(Default::default);
+    // A poisoned lock still holds a valid map: keep serving from it.
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(canonical) = cache.get(root) {
+        return canonical.clone();
+    }
+    let canonical = root.canonicalize().ok();
+    cache.insert(root.to_path_buf(), canonical.clone());
+    canonical
+}
 
 /// Where assets come from: bytes embedded in the binary, or a directory on disk.
 #[derive(Debug, Clone)]
@@ -211,9 +225,9 @@ fn lookup(rel: &str, resolver: &AssetResolver, include_body: bool) -> Option<(St
                 ((*path).to_string(), body)
             }),
         AssetResolver::DevDir(root) => {
-            let canonical_root = DEV_ROOT.get_or_init(|| root.canonicalize().ok()).as_ref()?;
+            let canonical_root = dev_root(root)?;
             let file = root.join(rel).canonicalize().ok()?;
-            if !file.starts_with(canonical_root) || !file.is_file() {
+            if !file.starts_with(&canonical_root) || !file.is_file() {
                 return None;
             }
             let body = if include_body {
@@ -467,5 +481,33 @@ mod tests {
 
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn dev_dir_caches_each_root_separately() {
+        let base = std::env::temp_dir().join(format!("rattler-assets-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("index.html"), "<html>first</html>").unwrap();
+        std::fs::write(second.join("index.html"), "<html>second</html>").unwrap();
+
+        let request = |root: &Path| {
+            handle(
+                &AssetRequest::new("GET", "localhost", "/index.html"),
+                &AssetResolver::DevDir(root.to_path_buf()),
+                &config(None),
+            )
+            .text()
+            .to_string()
+        };
+        assert_eq!(request(&first), "<html>first</html>");
+        // A second root must not reuse the first root's canonical path.
+        assert_eq!(request(&second), "<html>second</html>");
+        assert_eq!(request(&first), "<html>first</html>");
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

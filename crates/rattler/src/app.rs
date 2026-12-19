@@ -145,6 +145,7 @@ impl App {
         } else {
             config.app.windows.clone()
         };
+        validate_window_labels(&windows).map_err(Error::Config)?;
         let config = Arc::new(config);
         let resolver = Arc::new(asset_resolver);
         let acl = Arc::new(acl);
@@ -173,21 +174,13 @@ impl App {
             let wry = wry.clone();
             let webviews = Arc::clone(&webviews);
             crate::event::set_emitter(Box::new(move |event: &crate::event::Event| {
-                let ids = webview_ids(&webviews.lock().expect("webview map lock"));
-                if ids.is_empty() {
-                    return Err(Error::Ipc("no frontend connected".into()));
-                }
                 let script = event.to_js();
-                let mut result = Ok(());
-                for webview in ids {
-                    let delivered = wry
-                        .evaluate_script(webview, &script)
-                        .map_err(Error::from_runtime);
-                    if result.is_ok() {
-                        result = delivered;
-                    }
+                let mut map = webviews.lock().expect("webview map lock");
+                if delivered(&mut map, |webview| wry.evaluate_script(webview, &script)) {
+                    Ok(())
+                } else {
+                    Err(Error::Ipc("no frontend connected".into()))
                 }
-                result
             }));
         }
 
@@ -196,11 +189,14 @@ impl App {
             let webviews = Arc::clone(&webviews);
             move |window: String, script: String| {
                 // Runs on a worker: post the script to the UI thread.
-                let webview = webview_for(&webviews.lock().expect("webview map lock"), &window);
-                match webview {
+                let mut map = webviews.lock().expect("webview map lock");
+                match webview_for(&map, &window) {
                     Some(webview) => {
                         if let Err(error) = wry.evaluate_script(webview, &script) {
                             eprintln!("rattler: failed to deliver ipc response: {error}");
+                            // The window closed: forget it so later
+                            // deliveries stop targeting a dead webview.
+                            map.remove(&window);
                         }
                     }
                     None => eprintln!("rattler: no webview for window {window:?}, ipc response dropped"),
@@ -215,6 +211,12 @@ impl App {
                 .submit_handle()
                 .expect("worker pool lives for the app's lifetime");
             Box::new(move |message: rattler_runtime::IpcMessage| {
+                // Only the app's own pages may talk over the bridge; a
+                // navigated page keeps the injected IPC object otherwise.
+                if !message.uri.starts_with("rattler:") {
+                    eprintln!("rattler: ipc message from foreign origin {:?} dropped", message.uri);
+                    return;
+                }
                 if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
                     eprintln!("rattler: worker pool closed, ipc message dropped");
                 }
@@ -253,11 +255,43 @@ impl App {
     }
 }
 
-/// Every registered webview, in label order.
-fn webview_ids(map: &HashMap<String, WebviewId>) -> Vec<WebviewId> {
-    let mut entries: Vec<_> = map.iter().collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
-    entries.into_iter().map(|(_, id)| *id).collect()
+/// Delivers to every registered webview, dropping the ones the runtime no
+/// longer has (their window closed), and reports whether any was reached.
+fn delivered<E>(
+    map: &mut HashMap<String, WebviewId>,
+    mut send: impl FnMut(WebviewId) -> Result<(), E>,
+) -> bool {
+    let mut any = false;
+    map.retain(|_, webview| match send(*webview) {
+        Ok(()) => {
+            any = true;
+            true
+        }
+        Err(_) => false,
+    });
+    any
+}
+
+/// Rejects empty or duplicate window labels: the webview map is keyed by
+/// label, so a duplicate would silently replace an earlier window.
+fn validate_window_labels(
+    windows: &[rattler_config::config::WindowConfig],
+) -> Result<(), rattler_config::ConfigError> {
+    let mut seen = std::collections::HashSet::new();
+    for window in windows {
+        if window.label.is_empty() {
+            return Err(rattler_config::ConfigError::InvalidWindow(
+                "window label must not be empty".into(),
+            ));
+        }
+        if !seen.insert(window.label.as_str()) {
+            return Err(rattler_config::ConfigError::InvalidWindow(format!(
+                "duplicate window label {:?}",
+                window.label
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The webview of `window`, if that window is open.
@@ -293,6 +327,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn delivery_prunes_closed_webviews() {
+        let mut map = HashMap::new();
+        map.insert("main".to_string(), WebviewId(0));
+        map.insert("closed".to_string(), WebviewId(1));
+
+        // The runtime no longer knows webview 1: it is pruned, and 0 still
+        // counts as delivered.
+        let mut seen = Vec::new();
+        let ok = delivered(&mut map, |webview| {
+            seen.push(webview);
+            if webview == WebviewId(1) {
+                Err("unknown webview")
+            } else {
+                Ok(())
+            }
+        });
+        assert!(ok);
+        assert_eq!(seen.len(), 2);
+        assert_eq!(map.get("main"), Some(&WebviewId(0)));
+        assert!(!map.contains_key("closed"));
+
+        // Nothing left to deliver to.
+        let mut empty = HashMap::new();
+        assert!(!delivered(&mut empty, |_| Ok::<(), ()>(())));
+    }
+
+    #[test]
+    fn window_labels_must_be_non_empty_and_unique() {
+        use rattler_config::config::WindowConfig;
+        let window = |label: &str| WindowConfig {
+            label: label.into(),
+            ..WindowConfig::default()
+        };
+
+        assert!(validate_window_labels(&[window("main"), window("settings")]).is_ok());
+        assert!(validate_window_labels(&[window("main"), window("main")]).is_err());
+        assert!(validate_window_labels(&[window("")]).is_err());
+    }
+
+    #[test]
     fn webviews_are_tracked_per_window() {
         let mut map = HashMap::new();
         map.insert("main".to_string(), WebviewId(0));
@@ -302,9 +376,5 @@ mod tests {
         assert_eq!(webview_for(&map, "settings"), Some(WebviewId(1)));
         assert_eq!(webview_for(&map, "main"), Some(WebviewId(0)));
         assert_eq!(webview_for(&map, "closed"), None);
-
-        // Events reach every open window, in a stable order.
-        assert_eq!(webview_ids(&map), vec![WebviewId(0), WebviewId(1)]);
-        assert!(webview_ids(&HashMap::new()).is_empty());
     }
 }

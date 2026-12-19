@@ -12,8 +12,9 @@ use rattler_config::config::Config;
 
 use crate::error::Error;
 
-/// What `core:default` grants: the framework's own commands.
-pub const CORE_DEFAULT_COMMANDS: &[&str] = &["event:listen", "event:emit"];
+/// What `core:default` grants: the framework's own host commands.
+/// `event:listen`/`event:emit` are bridge-local, so they grant nothing here.
+pub const CORE_DEFAULT_COMMANDS: &[&str] = &[];
 
 /// One capability's rules, with its window globs compiled.
 #[derive(Debug, Clone)]
@@ -29,7 +30,7 @@ impl Rule {
             .windows
             .iter()
             .map(|w| {
-                Pattern::new(w).map_err(|e| Error::Runtime(format!("bad window glob {w:?}: {e}")))
+                Pattern::new(w).map_err(|e| Error::capability(format!("bad window glob {w:?}: {e}")))
             })
             .collect::<Result<_, _>>()?;
         let mut allow = HashSet::new();
@@ -81,10 +82,10 @@ impl Acl {
                     };
                     let path = capabilities_dir.join(file);
                     let text = std::fs::read_to_string(&path).map_err(|e| {
-                        Error::Runtime(format!("capability {}: {e}", path.display()))
+                        Error::capability(format!("capability {}: {e}", path.display()))
                     })?;
                     let cap: Capability = serde_json::from_str(&text).map_err(|e| {
-                        Error::Runtime(format!("capability {}: {e}", path.display()))
+                        Error::capability(format!("capability {}: {e}", path.display()))
                     })?;
                     Rule::new(&cap)?
                 }
@@ -96,11 +97,14 @@ impl Acl {
 
     /// May `window` run `command`? Deny wins over allow, and no match denies.
     pub fn resolve(&self, window: &str, command: &str) -> bool {
-        let applicable = || self.rules.iter().filter(|r| r.matches_window(window));
-        if applicable().any(|r| r.deny.contains(command)) {
-            return false;
+        let mut allowed = false;
+        for rule in self.rules.iter().filter(|r| r.matches_window(window)) {
+            if rule.deny.contains(command) {
+                return false;
+            }
+            allowed |= rule.allow.contains(command);
         }
-        applicable().any(|r| r.allow.contains(command))
+        allowed
     }
 }
 
@@ -173,10 +177,11 @@ mod tests {
     }
 
     #[test]
-    fn core_default_expands() {
+    fn core_default_grants_nothing() {
+        // listen/emit are bridge-local: there are no host commands to grant.
         let a = acl(&[cap(&["main"], &[Permission::CoreDefault])]);
-        assert!(a.resolve("main", "event:listen"));
-        assert!(a.resolve("main", "event:emit"));
+        assert!(!a.resolve("main", "event:listen"));
+        assert!(!a.resolve("main", "event:emit"));
         assert!(!a.resolve("main", "greet"));
     }
 }

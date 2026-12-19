@@ -57,4 +57,4 @@ Errors are generic. A denied command or an unknown command does not reveal wheth
 2. **Allowlist.** A command runs only if a capability grants `allow-<command>`. `deny-<command>` wins over an allow. Nothing is allowed by default: with no capabilities, every command is denied.
 3. **Generic errors.** Rejections return the same generic error shape, so a caller cannot probe the command table.
 
-Permission ids: `allow-<command>`, `deny-<command>`, and `core:default` for the framework's own commands (`listen`/`emit`).
+Permission ids: `allow-<command>`, `deny-<command>`, and `core:default`. `listen`/`emit` are bridge-local, so `core:default` currently grants no host command.

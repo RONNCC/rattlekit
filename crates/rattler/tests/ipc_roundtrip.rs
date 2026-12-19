@@ -139,13 +139,13 @@ fn acl_denies_a_command_before_it_reaches_the_handler() {
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":2,"command":"fail","payload":null}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(2, false, {"error":"command not allowed"})"#
+        r#"window.__RATTLER__.resolve(2, false, {"error":"command not found"})"#
     );
     // Listed, but for another window: denied without running the handler.
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "hud", r#"{"id":3,"command":"echo","payload":1}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(3, false, {"error":"command not allowed"})"#
+        r#"window.__RATTLER__.resolve(3, false, {"error":"command not found"})"#
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -160,7 +160,7 @@ fn builder_without_capabilities_allows_nothing() {
     assert_eq!(
         dispatch(app.invoke_handler(), app.acl(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
             .unwrap(),
-        r#"window.__RATTLER__.resolve(1, false, {"error":"command not allowed"})"#
+        r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
     );
 }
 

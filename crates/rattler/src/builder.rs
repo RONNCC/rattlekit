@@ -60,6 +60,22 @@ impl Builder {
     }
 
     pub fn build(self, context: Context) -> Result<App, Error> {
+        // Fail before any window opens: the webview map is keyed by label.
+        for (index, window) in context.config().app.windows.iter().enumerate() {
+            if window.label.is_empty() {
+                return Err(Error::Config(rattler_config::ConfigError::InvalidWindow(
+                    format!("window {index} has an empty label"),
+                )));
+            }
+            if context.config().app.windows[..index]
+                .iter()
+                .any(|earlier| earlier.label == window.label)
+            {
+                return Err(Error::Config(rattler_config::ConfigError::InvalidWindow(
+                    format!("duplicate window label {:?}", window.label),
+                )));
+            }
+        }
         let asset_resolver = self
             .asset_resolver
             .unwrap_or(AssetResolver::Embedded(context.assets()));

@@ -52,20 +52,22 @@ with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotoo
 | Embedded asset, `index.html` | 689 ns |
 | Embedded asset, 120 KB `main.js` | 2.06 µs |
 | Embedded asset, 2 MB `app.wasm` | 123 µs |
-| SPA fallback (extensionless miss) | 745 ns |
-| 404 | 399 ns |
-| Dev-dir miss (canonicalized root) | 6.88 µs |
-| IPC echo, small payload | 1.40 µs |
-| IPC echo, 500-item payload | 257 µs |
-| IPC malformed message | 477 ns |
-| ACL resolve miss (no rules) | 3.46 ns |
+| SPA fallback (extensionless miss) | 768 ns |
+| 404 | 430 ns |
+| Dev-dir miss (cached canonical root) | 7.09 µs |
+| IPC echo, small payload | 1.42 µs |
+| IPC echo, 500-item payload | 258 µs |
+| IPC malformed message | 484 ns |
+| ACL allow hit (glob window) | 24.8 ns |
+| ACL deny wins | 18.6 ns |
+| ACL miss (default deny) | 22.0 ns |
 
 Reading:
 
 - The 2 MB asset cost is dominated by one body copy (`to_vec`, tracked as a `shortcut:` in `assets.rs`): a borrowed body would remove almost all of it.
 - A dev-dir miss costs 10x an embedded miss because it still touches the filesystem; embedded misses are pure in-memory comparisons.
 - IPC cost scales with payload size (JSON parse + re-serialize), not with message count: a small message is ~1.4 µs, so a 60 fps UI exchanging hundreds of messages per second spends well under a millisecond per frame in the host.
-- ACL resolution is a few hash-set probes: nanoseconds, so enforcing it on every invoke is free.
+- ACL resolution is tens of nanoseconds even with a glob-matched window and a deny rule, so enforcing it on every invoke is free.
 
 ## Takeaways
 

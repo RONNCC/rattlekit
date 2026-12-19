@@ -422,7 +422,7 @@ fn exits_after_close(remaining: usize) -> bool {
 
 /// Applies every queued item. A failed window or webview creation is fatal for
 /// the app (nothing can be shown), so it is reported and the loop is asked to
-/// exit instead of idling forever.
+/// exit instead of idling forever; a failed script evaluation is only logged.
 fn drain_pending(
     shared: &Shared,
     proxy: &EventLoopProxy<RuntimeEvent>,
@@ -438,8 +438,18 @@ fn drain_pending(
             break;
         }
         for item in items {
+            // Only a failed window or webview creation leaves the app with
+            // nothing to show; a failed script evaluation is not fatal.
+            let fatal = matches!(
+                item,
+                Pending::CreateWindow { .. } | Pending::CreateWebview { .. }
+            );
             if let Err(error) = apply_pending(item, target, state) {
-                failure.get_or_insert(error);
+                if fatal {
+                    failure.get_or_insert(error);
+                } else {
+                    eprintln!("rattler: {error}");
+                }
             }
         }
     }
@@ -551,7 +561,9 @@ fn create_webview(
             handler(ipc_message(&label, &request));
         });
     }
+    let mut schemes = Vec::new();
     for protocol in custom_protocols {
+        schemes.push(protocol.name.clone());
         let handler = protocol.handler;
         builder = builder.with_custom_protocol(protocol.name, move |_id, request| {
             let asset = AssetRequest {
@@ -571,9 +583,22 @@ fn create_webview(
         });
     }
 
-    let webview = build_webview(builder, tao_window)?;
+    let webview = build_webview(builder, tao_window, &schemes)?;
     webviews.push((id, webview));
     Ok(())
+}
+
+/// Whether `url` may be navigated to: the app's custom protocol or a blank
+/// page. Anything else (http, https, file, data) is rejected.
+fn navigation_allowed(url: &str, schemes: &[String]) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        schemes
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
+    })
 }
 
 /// The IPC message for a request posted by the webview of `window`.
@@ -588,7 +613,12 @@ fn ipc_message(window: &str, request: &wry::http::Request<String>) -> IpcMessage
 fn build_webview<'a>(
     builder: WebViewBuilder<'a>,
     window: &'a Window,
+    schemes: &[String],
 ) -> Result<WebView, RuntimeError> {
+    // Only the app's own protocol may be navigated to: a page loaded from
+    // http, file or data must never inherit the IPC bridge.
+    let schemes = schemes.to_vec();
+    let builder = builder.with_navigation_handler(move |url| navigation_allowed(&url, &schemes));
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::WindowExtUnix;
@@ -672,6 +702,21 @@ mod tests {
         assert_eq!(message.window, "settings");
         assert_eq!(message.body, "<json>");
         assert_eq!(message.uri, "ipc://localhost/");
+    }
+
+    #[test]
+    fn navigation_is_limited_to_the_app_protocol() {
+        let schemes = vec!["rattler".to_string()];
+        assert!(navigation_allowed("rattler://localhost/index.html", &schemes));
+        assert!(navigation_allowed("about:blank", &schemes));
+        for url in [
+            "http://example.com/",
+            "https://example.com/",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+        ] {
+            assert!(!navigation_allowed(url, &schemes), "{url} must not navigate");
+        }
     }
 
     #[test]

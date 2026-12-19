@@ -7,9 +7,11 @@ use thiserror::Error;
 pub enum Error {
     #[error("configuration error: {0}")]
     Config(#[from] ConfigError),
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
     #[error("runtime error: {0}")]
     Runtime(String),
-    #[error("runtime error: {0}")]
+    #[error("platform error: {0}")]
     Platform(#[from] rattler_runtime::RuntimeError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -25,5 +27,10 @@ impl Error {
     /// Wrap an error from the platform runtime.
     pub fn from_runtime(error: impl std::fmt::Display) -> Self {
         Error::Runtime(error.to_string())
+    }
+
+    /// A capability declaration is malformed or its file cannot be loaded.
+    pub fn capability(message: impl std::fmt::Display) -> Self {
+        Error::InvalidConfig(message.to_string())
     }
 }

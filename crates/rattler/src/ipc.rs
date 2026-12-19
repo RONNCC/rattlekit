@@ -52,6 +52,9 @@ pub type InvokeResponse = Result<Value, InvokeError>;
 pub enum InvokeError {
     #[error("command not found")]
     CommandNotFound,
+    /// Kept for tests and internal use: [`dispatch`] answers a denied command
+    /// with [`InvokeError::CommandNotFound`] so the frontend cannot probe the
+    /// allowlist.
     #[error("command not allowed")]
     Denied,
     #[error("backend error")]
@@ -118,6 +121,10 @@ pub fn format_response(id: u32, response: &InvokeResponse) -> String {
 }
 
 /// Dispatch one invoke and format its response.
+///
+/// No ACL check: this runs any command. Use [`dispatch`] on any path that a
+/// frontend message reaches; this is for benches and tests only.
+#[doc(hidden)]
 pub fn wrap_command<H: CommandHandler + ?Sized>(handler: &H, invoke: Invoke) -> String {
     let id = invoke.id();
     format_response(id, &handler.handle(invoke))
@@ -125,6 +132,10 @@ pub fn wrap_command<H: CommandHandler + ?Sized>(handler: &H, invoke: Invoke) -> 
 
 /// Parse a raw IPC string, dispatch it, and return the response script.
 /// Malformed input is logged to stderr and gets no response.
+///
+/// No ACL check: this runs any command. Use [`dispatch`] on any path that a
+/// frontend message reaches; this is for benches and tests only.
+#[doc(hidden)]
 pub fn handle_raw<H: CommandHandler + ?Sized>(handler: &H, raw: &str) -> Option<String> {
     match parse_invoke(raw) {
         Some(invoke) => Some(wrap_command(handler, invoke)),
@@ -139,7 +150,9 @@ pub fn handle_raw<H: CommandHandler + ?Sized>(handler: &H, raw: &str) -> Option<
 /// envelope, check the window's allowlist, then dispatch.
 ///
 /// A command the window may not run never reaches `handler`; it is answered
-/// with [`InvokeError::Denied`]. Malformed input gets no response.
+/// with [`InvokeError::CommandNotFound`], the same answer as an unknown
+/// command, so the frontend cannot tell the allowlist from the handler's
+/// command set. Malformed input gets no response.
 pub fn dispatch<H: CommandHandler + ?Sized>(
     handler: &H,
     acl: &Acl,
@@ -157,7 +170,7 @@ pub fn dispatch<H: CommandHandler + ?Sized>(
     let response = if acl.resolve(window, invoke.command()) {
         handler.handle(invoke)
     } else {
-        Err(InvokeError::Denied)
+        Err(InvokeError::CommandNotFound)
     };
     Some(format_response(id, &response))
 }
@@ -169,12 +182,19 @@ pub fn dispatch<H: CommandHandler + ?Sized>(
 /// through `deliver` as `(window label, response script)`, so the app can
 /// evaluate it in the webview of the window that sent the message.
 pub struct WorkerPool {
-    sender: Option<mpsc::Sender<Job>>,
+    sender: Option<mpsc::Sender<Command>>,
     workers: Vec<thread::JoinHandle<()>>,
     deliver: Arc<Deliver>,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
+
+/// One message on a worker queue: run a job, or exit. `Stop` is queued behind
+/// the jobs already sent, so each worker drains them before it exits.
+enum Command {
+    Run(Job),
+    Stop,
+}
 type Deliver = dyn Fn(String, String) + Send + Sync;
 
 impl WorkerPool {
@@ -185,17 +205,20 @@ impl WorkerPool {
         size: usize,
         deliver: impl Fn(String, String) + Send + Sync + 'static,
     ) -> Self {
-        let (sender, receiver) = mpsc::channel::<Job>();
+        let (sender, receiver) = mpsc::channel::<Command>();
         let receiver = Arc::new(Mutex::new(receiver));
         let workers = (0..size.max(1))
             .map(|_| {
                 let receiver = Arc::clone(&receiver);
                 thread::spawn(move || loop {
-                    let job = match receiver.lock().expect("worker queue lock").recv() {
-                        Ok(job) => job,
+                    let command = match receiver.lock().expect("worker queue lock").recv() {
+                        Ok(command) => command,
                         Err(_) => return,
                     };
-                    job();
+                    match command {
+                        Command::Run(job) => job(),
+                        Command::Stop => return,
+                    }
                 })
             })
             .collect();
@@ -209,7 +232,7 @@ impl WorkerPool {
     /// Queues `job`. Returns `false` once the pool is shut down.
     pub fn submit(&self, job: impl FnOnce() + Send + 'static) -> bool {
         match &self.sender {
-            Some(sender) => sender.send(Box::new(job)).is_ok(),
+            Some(sender) => sender.send(Command::Run(Box::new(job))).is_ok(),
             None => false,
         }
     }
@@ -243,7 +266,14 @@ impl WorkerPool {
     }
 
     fn stop(&mut self) {
-        self.sender = None;
+        if let Some(sender) = self.sender.take() {
+            // One Stop per worker. Workers no longer wait for every sender to
+            // drop: SubmitHandle clones live on in webview callbacks, so
+            // waiting on the channel would hang the join.
+            for _ in 0..self.workers.len() {
+                let _ = sender.send(Command::Stop);
+            }
+        }
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
@@ -259,7 +289,7 @@ impl Drop for WorkerPool {
 /// A `'static` handle that queues raw IPC messages on a pool's workers.
 #[derive(Clone)]
 pub struct SubmitHandle {
-    sender: mpsc::Sender<Job>,
+    sender: mpsc::Sender<Command>,
     deliver: Arc<Deliver>,
 }
 
@@ -272,11 +302,11 @@ impl SubmitHandle {
     {
         let deliver = Arc::clone(&self.deliver);
         self.sender
-            .send(Box::new(move || {
+            .send(Command::Run(Box::new(move || {
                 if let Some(response) = dispatch(&*handler, &acl, &window, &raw) {
                     deliver(window, response);
                 }
-            }))
+            })))
             .is_ok()
     }
 }
@@ -406,16 +436,17 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // Another window is not covered by the capability: denied, not run.
+        // Another window is not covered by the capability: denied, not run,
+        // and answered exactly like an unknown command.
         assert_eq!(
             dispatch(&counting, &acl, "settings", raw).unwrap(),
-            r#"window.__RATTLER__.resolve(1, false, {"error":"command not allowed"})"#
+            r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
         );
         // The command itself is not allowed even in "main".
         assert_eq!(
             dispatch(&counting, &acl, "main", r#"{"id":2,"command":"other","payload":null}"#)
                 .unwrap(),
-            r#"window.__RATTLER__.resolve(2, false, {"error":"command not allowed"})"#
+            r#"window.__RATTLER__.resolve(2, false, {"error":"command not found"})"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
@@ -431,7 +462,7 @@ mod tests {
         assert_eq!(
             dispatch(&counting, &Acl::default(), "main", r#"{"id":1,"command":"echo","payload":null}"#)
                 .unwrap(),
-            r#"window.__RATTLER__.resolve(1, false, {"error":"command not allowed"})"#
+            r#"window.__RATTLER__.resolve(1, false, {"error":"command not found"})"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -483,6 +514,42 @@ mod tests {
             [r#"window.__RATTLER__.resolve(5, true, 1)"#]
         );
         pool.shutdown();
+    }
+
+    #[test]
+    fn denied_and_unknown_commands_look_the_same() {
+        let acl = acl_main_only();
+        let denied = dispatch(
+            &handler,
+            &acl,
+            "settings",
+            r#"{"id":1,"command":"echo","payload":null}"#,
+        );
+        let unknown = dispatch(
+            &handler,
+            &acl,
+            "main",
+            r#"{"id":1,"command":"missing","payload":null}"#,
+        );
+        assert_eq!(denied, unknown);
+    }
+
+    #[test]
+    fn worker_pool_drops_with_a_live_submit_handle() {
+        let pool = WorkerPool::new(1, |_, _| {});
+        let handle = pool.submit_handle().unwrap();
+        let (done, finished) = mpsc::channel();
+        let joiner = thread::spawn(move || {
+            drop(pool);
+            // The handle's sender clone outlives the pool: the workers must
+            // still exit, or this thread never reaches the send.
+            let _ = handle;
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dropping the pool with a live SubmitHandle deadlocked");
+        joiner.join().unwrap();
     }
 
     #[test]
