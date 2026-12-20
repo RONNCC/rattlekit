@@ -11,6 +11,23 @@ Measured 2026-12-18. Every cell lists where its number came from.
 | Startup | **156 ms** to first frame (in-page `performance.now()` after double `requestAnimationFrame`, median of 3: 154/156/162), **366 ms** launch→first frame from outside, median of 5 | **82 ms** to window (median of 3: 79/82/112), `xdotool search --name Bench` under Xvfb | **123 ms** to window (median of 3: 109/123/160), same method under Xvfb |
 | RSS, 10 s after launch | **~71.5 MB** (`ps` RSS, median of 3: 71,472/71,472/71,696 kB) | **~150 MB** (median of 3: 150,336/151,976/152,076 kB) | **~566 MB** across the process tree (median of 3: 564,944/566,232/566,608 kB, 12–16 processes) |
 
+### Same-OS check: Linux arm64 (2026-12-19)
+
+The table above compares across OSes. Re-measured on one OS, in the same `rust:1-bookworm` container,
+RattleKit's Instrument example against a minimal Tauri 2 app, both under `Xvfb`:
+
+| Metric | RattleKit (Instrument) | Tauri 2 (minimal) |
+|---|---|---|
+| Host RSS, 10 s | 156 MB | 152 MB |
+| WebKit helpers (WebKitWebProcess + network) | +269 MB + 61 MB | +225 MB + 62 MB |
+| Whole tree | ~490 MB | ~442 MB |
+| Startup to window (`xdotool search --name`) | 98/99/102/98/118 ms | 82 ms (earlier run) |
+| Binary | 2.77 MB (`ls -l`) | 10.8 MB unstripped; 6.3 MB stripped |
+
+Reading: on the same OS and webview, memory is within ~10% of Tauri (both pay for WebKitGTK's content
+process), so the macOS-vs-Linux RSS comparison in the table above overstates the gap. The binary size
+and build time differences hold.
+
 ## How each number was produced
 
 RattleKit, on the host (macOS arm64, Apple M3 Max, 16 CPUs, 64 GB):

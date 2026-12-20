@@ -13,9 +13,9 @@ RattleKit never bundles a browser: it renders in the OS webview (WKWebView on ma
 Measured on 2026-12-18 (details, commands and caveats in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
 
 - **2.2 MB** host binary for the Instrument example, versus 6.3 MB for a minimal Tauri 2 app and 289 MB for a minimal Electron app (Tauri and Electron were built in Linux arm64 containers; RattleKit ran natively on macOS).
-- **~71 MB** resident memory 10 s after launch, versus ~150 MB (Tauri 2) and ~566 MB (Electron).
+- **~71 MB** resident memory 10 s after launch on macOS, versus ~150 MB (Tauri 2) and ~566 MB (Electron). On the same OS the gap is small: in one Linux container the whole tree is ~490 MB against Tauri's ~442 MB, since both pay for WebKit's content process. The case is size, memory on macOS, and the build, not raw speed.
 - **11 s** clean release build of the host; Tauri 2's minimal app took 35 s, Electron's install-plus-package took 44 s.
-- **156 ms** to first frame for Instrument. Startup is comparable across all three; the case is size, memory and the build, not raw speed.
+- **156 ms** to first frame for Instrument (99 ms to the window on Linux). Startup is comparable across all three; the case is size, memory and the build, not raw speed.
 
 ## How it fits together
 
