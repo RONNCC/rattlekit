@@ -24,29 +24,29 @@ your app
 ├── ui/            HTML/CSS/JS frontend
 ├── backend/       Rattle source (not linked yet: the ABI is experimental)
 ├── capabilities/  what the webview may call
-├── rattler.json   framework config
+├── rattlekit.json   framework config
 └── host/          Rust binary that registers commands and opens the window
      │
-     ├── rattler          app runtime: builder, IPC, assets, ACL, events
-     ├── rattler-runtime  runtime-neutral trait layer (no wry)
-     ├── rattler-config   rattler.json + capability parsing
-     └── rattler-cli      `rattler init|dev|build|doctor`
+     ├── rattlekit          app runtime: builder, IPC, assets, ACL, events
+     ├── rattlekit-runtime  runtime-neutral trait layer (no wry)
+     ├── rattlekit-config   rattlekit.json + capability parsing
+     └── rattlekit-cli      `rattlekit init|dev|build|doctor`
 ```
 
 Frontend code calls host commands with `invoke("greet", {...})`. The host replies with JSON, and may push events back to the webview.
 
-Product name: **RattleKit**. Crates and the CLI binary keep the `rattler` prefix for now.
+Product name: **RattleKit**. Crates and the CLI binary keep the `rattlekit` prefix for now.
 
 ## Quick start
 
 ```sh
-cargo install --path crates/rattler-cli
-rattler init my-app
+cargo install --path crates/rattlekit-cli
+rattlekit init my-app
 cd my-app
-rattler dev
+rattlekit dev
 ```
 
-`rattler doctor` checks the tools on your machine.
+`rattlekit doctor` checks the tools on your machine.
 
 ## The request path
 
@@ -96,14 +96,14 @@ The webview engine comes from the OS; RattleKit never bundles a browser.
 
 | Crate | What it does |
 |-------|--------------|
-| `crates/rattler` | The app runtime and public API |
-| `crates/rattler-runtime` | Runtime-neutral traits |
-| `crates/rattler-runtime-wry` | wry/tao implementation |
-| `crates/rattler-config` | Config and capability files |
-| `crates/rattler-macros` | `generate_context!`, `generate_handler!` |
-| `crates/rattler-build` | build-script helper |
-| `crates/rattler-cli` | The `rattler` command |
-| `abi/rattler.h` | The C ABI between host and Rattle backend |
+| `crates/rattlekit` | The app runtime and public API |
+| `crates/rattlekit-runtime` | Runtime-neutral traits |
+| `crates/rattlekit-runtime-wry` | wry/tao implementation |
+| `crates/rattlekit-config` | Config and capability files |
+| `crates/rattlekit-macros` | `generate_context!`, `generate_handler!` |
+| `crates/rattlekit-build` | build-script helper |
+| `crates/rattlekit-cli` | The `rattlekit` command |
+| `abi/rattlekit.h` | The C ABI between host and Rattle backend |
 
 ## License
 

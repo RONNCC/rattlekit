@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rattler::ipc::{Invoke, InvokeError, InvokeResponse};
+use rattlekit::ipc::{Invoke, InvokeError, InvokeResponse};
 use serde_json::json;
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -75,7 +75,7 @@ fn read_dir(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "path": dir.display().to_string(), "entries": entries }))
 }
 
-fn main() -> rattler::Result<()> {
+fn main() -> rattlekit::Result<()> {
     START.get_or_init(Instant::now);
     // Pushes a tick event to the frontend every second from a plain thread.
     std::thread::spawn(|| {
@@ -83,15 +83,15 @@ fn main() -> rattler::Result<()> {
         loop {
             std::thread::sleep(Duration::from_secs(1));
             n += 1;
-            let _ = rattler::event::emit_to_frontend("tick", json!({ "n": n }));
+            let _ = rattlekit::event::emit_to_frontend("tick", json!({ "n": n }));
         }
     });
-    rattler::Builder::new()
-        .invoke_handler(rattler::generate_handler![
+    rattlekit::Builder::new()
+        .invoke_handler(rattlekit::generate_handler![
             greet,
             system_info,
             uptime,
             read_dir
         ])
-        .run(rattler::generate_context!())
+        .run(rattlekit::generate_context!())
 }

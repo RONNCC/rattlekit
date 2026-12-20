@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 
 async function call(command, payload) {
-  return window.rattler.invoke(command, payload);
+  return window.rattlekit.invoke(command, payload);
 }
 
 // The bridge rejects with { error: "..." }; anything else is a plain Error.

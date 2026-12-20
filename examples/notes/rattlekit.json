@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/main/schema/rattlekit.schema.json",
+  "productName": "Notes",
+  "version": "0.0.1",
+  "identifier": "com.rattlekit.notes",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": null,
+    "beforeBuildCommand": "",
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "title": "Notes", "width": 1040, "height": 720, "resizable": true, "minWidth": 640, "minHeight": 420 }
+    ],
+    "security": { "csp": null, "capabilities": ["default"] }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": [] }
+}

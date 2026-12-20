@@ -1,28 +1,28 @@
 # RattleKit 0.0.1 design
 
-Tauri-like desktop framework for Rattle. Rust host (tao/wry) owns the window and webview; the app backend is a Rattle static library linked over a C ABI (`abi/rattler.h`). Version 0.0.1 until the first working build, 0.1 after.
+Tauri-like desktop framework for Rattle. Rust host (tao/wry) owns the window and webview; the app backend is a Rattle static library linked over a C ABI (`abi/rattlekit.h`). Version 0.0.1 until the first working build, 0.1 after.
 
 ## Why these pieces (from research)
 
 Small hosts (pywebview, Neutralino, Wails) converge on: static asset server + one JSON envelope + method-name dispatch table + injected JS bridge. Tauri's extra layers (plugin ACL, isolation, runtime authority) exist for multi-window plugin ecosystems; 0.0.1 keeps only what guards against frontend compromise: local-only origin, default-deny command allowlist, strict CSP.
 
-## Crate responsibilities (dependency direction: config -> runtime -> runtime-wry -> rattler -> cli)
+## Crate responsibilities (dependency direction: config -> runtime -> runtime-wry -> rattlekit -> cli)
 
-- `rattler-config`: parse `rattler.json` (strict JSON, `$schema` field allowed, deny unknown fields), capability files, resolve capability permissions into an allowlist. Platform overlay merge (RFC 7396) is P2, not 0.0.1.
-- `rattler-runtime`: runtime-neutral traits only: `Runtime`, `RuntimeHandle`, `WindowDispatch`, `WebviewDispatch`, window/webview attributes (label, title, width, height, url). No wry.
-- `rattler-runtime-wry`: the tao/wry implementation. Entry `WryRuntime::run(app: Runner)` where `Runner` is a `FnOnce(&RuntimeHandle)` callback the app uses to build windows.
-- `rattler-macros`: `generate_context!` (reads rattler.json at compile time via `RATTLER_CONFIG` env or `rattler.json` in CARGO_MANIFEST_DIR, emits `Context` literal with config + embedded assets), `generate_handler![cmd::a, cmd::b]` (dispatch closure over a `&str` command name).
-- `rattler-build`: `build()` for build.rs: emits `cargo:rerun-if-changed` for config, capabilities, ui dir; `cfg` aliases; copies nothing else in 0.0.1.
-- `rattler`: app runtime: `Builder` (invoke_handler, assets), `App`, `Manager` (state), `ipc` (envelope, dispatch, response), `acl` (allowlist check), `event` (emit to JS), `abi` (dlopen-free static FFI decls of the Rattle backend), `assets` (custom protocol handler with path traversal defense + MIME + CSP header), `error`.
-- `rattler-cli`: `rattler init [path]`, `dev`, `build`, `doctor`. Shells out to `cargo` and `rattle`. Templates embedded via `include_str!`.
+- `rattlekit-config`: parse `rattlekit.json` (strict JSON, `$schema` field allowed, deny unknown fields), capability files, resolve capability permissions into an allowlist. Platform overlay merge (RFC 7396) is P2, not 0.0.1.
+- `rattlekit-runtime`: runtime-neutral traits only: `Runtime`, `RuntimeHandle`, `WindowDispatch`, `WebviewDispatch`, window/webview attributes (label, title, width, height, url). No wry.
+- `rattlekit-runtime-wry`: the tao/wry implementation. Entry `WryRuntime::run(app: Runner)` where `Runner` is a `FnOnce(&RuntimeHandle)` callback the app uses to build windows.
+- `rattlekit-macros`: `generate_context!` (reads rattlekit.json at compile time via `RATTLEKIT_CONFIG` env or `rattlekit.json` in CARGO_MANIFEST_DIR, emits `Context` literal with config + embedded assets), `generate_handler![cmd::a, cmd::b]` (dispatch closure over a `&str` command name).
+- `rattlekit-build`: `build()` for build.rs: emits `cargo:rerun-if-changed` for config, capabilities, ui dir; `cfg` aliases; copies nothing else in 0.0.1.
+- `rattlekit`: app runtime: `Builder` (invoke_handler, assets), `App`, `Manager` (state), `ipc` (envelope, dispatch, response), `acl` (allowlist check), `event` (emit to JS), `abi` (dlopen-free static FFI decls of the Rattle backend), `assets` (custom protocol handler with path traversal defense + MIME + CSP header), `error`.
+- `rattlekit-cli`: `rattlekit init [path]`, `dev`, `build`, `doctor`. Shells out to `cargo` and `rattle`. Templates embedded via `include_str!`.
 
 ## Public contracts (builders must match exactly)
 
-### rattler.json (0.0.1 schema)
+### rattlekit.json (0.0.1 schema)
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/RONNCC/rattler/main/schema/rattler.schema.json",
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/main/schema/rattlekit.schema.json",
   "productName": "my-app",
   "version": "0.0.1",
   "identifier": "com.example.myapp",
@@ -53,13 +53,13 @@ Permission id grammar for 0.0.1: `allow-<command>` or `deny-<command>`; `core:de
 ### IPC envelope
 
 JS -> host: `window.ipc.postMessage(JSON.stringify({id, command, payload}))`
-Host -> JS (response): `window.__RATTLER__.resolve(id, ok, payload)`
-Host -> JS (event): `window.__RATTLER__.emit(event, payload)`
-The bridge JS is injected via `with_initialization_script`; it defines `window.__RATTLER__` and `window.rattler = { invoke(command, payload), listen(event, cb) }`.
+Host -> JS (response): `window.__RATTLEKIT__.resolve(id, ok, payload)`
+Host -> JS (event): `window.__RATTLEKIT__.emit(event, payload)`
+The bridge JS is injected via `with_initialization_script`; it defines `window.__RATTLEKIT__` and `window.rattlekit = { invoke(command, payload), listen(event, cb) }`.
 
-### C ABI (abi/rattler.h, already written)
+### C ABI (abi/rattlekit.h, already written)
 
-Backend exports `rattler_app_init`, `rattler_app_shutdown`, `rattler_dispatch` (two-phase buffer). Host provides `rattler_host { user, emit, abi_version }`. The host declares these as `extern "C"` in `crates/rattler/src/abi.rs` guarded by feature `backend` (default off), with weak fallbacks: when no backend is linked, `rattler_dispatch` returns a JSON error `{"error":"no backend linked"}`. Always declare on `target_os = "linux"` only; other platforms compile a stub.
+Backend exports `rattlekit_app_init`, `rattlekit_app_shutdown`, `rattlekit_dispatch` (two-phase buffer). Host provides `rattlekit_host { user, emit, abi_version }`. The host declares these as `extern "C"` in `crates/rattlekit/src/abi.rs` guarded by feature `backend` (default off), with weak fallbacks: when no backend is linked, `rattlekit_dispatch` returns a JSON error `{"error":"no backend linked"}`. Always declare on `target_os = "linux"` only; other platforms compile a stub.
 
 ## What 0.0.1 deliberately does NOT have
 
@@ -71,4 +71,4 @@ macOS supported (tested). Linux build-supported (GUI untested). Windows untested
 
 ## Versioning
 
-0.0.1 while the codebase is not working yet; bump to 0.1.0 once `rattler init && rattler dev` works end to end. Semver from then on.
+0.0.1 while the codebase is not working yet; bump to 0.1.0 once `rattlekit init && rattlekit dev` works end to end. Semver from then on.

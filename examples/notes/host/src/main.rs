@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rattler::ipc::{Invoke, InvokeError, InvokeResponse};
+use rattlekit::ipc::{Invoke, InvokeError, InvokeResponse};
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -283,12 +283,12 @@ fn note_delete(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "deleted": id }))
 }
 
-fn main() -> rattler::Result<()> {
+fn main() -> rattlekit::Result<()> {
     if let Err(error) = load() {
         eprintln!("notes: {error}");
     }
-    rattler::Builder::new()
-        .invoke_handler(rattler::generate_handler![
+    rattlekit::Builder::new()
+        .invoke_handler(rattlekit::generate_handler![
             notes_list,
             note_get,
             note_create,
@@ -296,5 +296,5 @@ fn main() -> rattler::Result<()> {
             note_delete,
             notes_search
         ])
-        .run(rattler::generate_context!())
+        .run(rattlekit::generate_context!())
 }

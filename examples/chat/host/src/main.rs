@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rattler::ipc::{Invoke, InvokeError, InvokeResponse};
+use rattlekit::ipc::{Invoke, InvokeError, InvokeResponse};
 use serde_json::{json, Value};
 
 struct Message {
@@ -99,12 +99,12 @@ fn reply_for(text: &str) -> String {
         ),
         (
             "emit",
-            "`emit` is how the host pushes events: `rattler::event::emit_to_frontend(name, payload)` \
-             from any thread, and the page listens with `window.rattler.listen(name, cb)`.",
+            "`emit` is how the host pushes events: `rattlekit::event::emit_to_frontend(name, payload)` \
+             from any thread, and the page listens with `window.rattlekit.listen(name, cb)`.",
         ),
         (
             "invoke",
-            "`invoke` is the call direction: `window.rattler.invoke(command, payload)` returns a \
+            "`invoke` is the call direction: `window.rattlekit.invoke(command, payload)` returns a \
              Promise. Every command it names must be allow-listed in `capabilities/default.json`.",
         ),
     ];
@@ -193,7 +193,7 @@ fn chat_send(invoke: Invoke) -> InvokeResponse {
         for word in reply.split_whitespace() {
             thread::sleep(Duration::from_millis(45));
             let chunk = json!({ "id": id, "text": format!("{word} ") });
-            if rattler::event::emit_to_frontend("chat:chunk", chunk).is_err() {
+            if rattlekit::event::emit_to_frontend("chat:chunk", chunk).is_err() {
                 return;
             }
         }
@@ -203,7 +203,7 @@ fn chat_send(invoke: Invoke) -> InvokeResponse {
             conversation.updated_at = now();
         }
         drop(chat);
-        let _ = rattler::event::emit_to_frontend("chat:done", json!({ "id": id }));
+        let _ = rattlekit::event::emit_to_frontend("chat:done", json!({ "id": id }));
     });
     Ok(json!({ "ack": true, "id": id }))
 }
@@ -216,15 +216,15 @@ fn chat_delete(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "deleted": before != chat.conversations.len() }))
 }
 
-fn main() -> rattler::Result<()> {
+fn main() -> rattlekit::Result<()> {
     chat();
-    rattler::Builder::new()
-        .invoke_handler(rattler::generate_handler![
+    rattlekit::Builder::new()
+        .invoke_handler(rattlekit::generate_handler![
             chat_new,
             chat_list,
             chat_history,
             chat_send,
             chat_delete
         ])
-        .run(rattler::generate_context!())
+        .run(rattlekit::generate_context!())
 }

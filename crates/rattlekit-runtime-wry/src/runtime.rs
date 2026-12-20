@@ -1,0 +1,1214 @@
+//! wry/tao runtime implementation.
+//!
+//! The tao event loop owns the main thread. Work that must touch a window or
+//! webview is applied inline when the caller already runs on the main
+//! thread's loop, and posted through the event loop proxy otherwise.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
+use std::time::Duration;
+
+use rattlekit_runtime::{
+    origin_matches, AssetRequest, DrainWork, EventProxy, IpcMessage, Runtime, RuntimeBackend,
+    RuntimeError, RuntimeHandle, WebviewAttributes, WebviewId, WindowAttributes, WindowId,
+};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{
+    ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget,
+};
+use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::window::{Window, WindowBuilder};
+use wry::{WebView, WebViewBuilder};
+
+/// Work posted from any thread to the runtime's main thread.
+pub enum RuntimeCommand {
+    /// Create a window; the reply fires once it exists or fails.
+    CreateWindow {
+        /// Runtime-assigned identifier, allocated by the caller.
+        id: u32,
+        /// Attributes of the window.
+        attrs: WindowAttributes,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Create a webview inside `window`.
+    CreateWebview {
+        /// Runtime-assigned webview identifier.
+        id: u32,
+        /// Owning window identifier.
+        window: u32,
+        /// Attributes of the webview.
+        attrs: WebviewAttributes,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Evaluate JavaScript in a webview.
+    EvaluateScript {
+        /// Target webview identifier.
+        webview: u32,
+        /// Source to evaluate.
+        js: String,
+    },
+    /// Change a window's title; the reply fires once it is applied.
+    SetWindowTitle {
+        /// Target window identifier.
+        window: u32,
+        /// New title.
+        title: String,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Give a window focus. tao reports no result, so nothing comes back.
+    FocusWindow {
+        /// Target window identifier.
+        window: u32,
+    },
+    /// Close a window; the reply fires once it is removed.
+    CloseWindow {
+        /// Target window identifier.
+        window: u32,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Run a boxed closure on the main thread.
+    Task(Box<dyn FnOnce() + Send>),
+}
+
+/// Event type of the runtime's tao event loop.
+pub enum RuntimeEvent {
+    /// Work to apply on the main thread.
+    Command(RuntimeCommand),
+    /// Wake the loop so it drains the pending queue. The loop idles in
+    /// `ControlFlow::Wait`, so queued work from the main thread would
+    /// otherwise sit until the next OS event.
+    Wake,
+    /// The app asked the runtime to exit.
+    Exit,
+}
+
+/// A command queued while the caller is already on the main thread.
+enum Pending {
+    CreateWindow {
+        id: u32,
+        attrs: WindowAttributes,
+    },
+    CreateWebview {
+        id: u32,
+        window: u32,
+        attrs: WebviewAttributes,
+    },
+    EvaluateScript {
+        webview: u32,
+        js: String,
+    },
+    SetWindowTitle {
+        window: u32,
+        title: String,
+    },
+    FocusWindow {
+        window: u32,
+    },
+    CloseWindow {
+        window: u32,
+    },
+    Task(Box<dyn FnOnce() + Send>),
+}
+
+/// State shared between `RuntimeHandle`s and the main thread.
+struct Shared {
+    proxy: EventLoopProxy<RuntimeEvent>,
+    next_window: AtomicU32,
+    next_webview: AtomicU32,
+    pending: Mutex<Vec<Pending>>,
+}
+
+/// Main-thread-owned window and webview state. Neither tao's `Window` nor
+/// wry's `WebView` is `Send`, so this can never live in a cross-thread map.
+#[derive(Default)]
+struct MainState {
+    windows: HashMap<u32, WindowState>,
+    /// The app's window-label -> webview map, pruned as windows close. Workers
+    /// only post their sends, so a closed window is never noticed there.
+    webviews: Option<Arc<Mutex<HashMap<String, WebviewId>>>>,
+    /// The app's window-label -> window map, pruned in the same places.
+    window_labels: Option<Arc<Mutex<HashMap<String, WindowId>>>>,
+    /// Work the app asked to run once the loop exits (after the drain).
+    on_exit: Option<Box<dyn FnOnce()>>,
+    /// The exit path's one-shot state, set by [`WryRuntime::run_exit`].
+    exit_work: Option<ExitWork>,
+}
+
+struct WindowState {
+    /// Config label of the window, used for window-scoped capability checks.
+    label: String,
+    // Declared before the window so webviews drop first when the window closes.
+    webviews: Vec<(u32, WebView)>,
+    window: Window,
+}
+
+thread_local! {
+    /// The loop's [`MainState`], so a call made from the loop thread can apply
+    /// its work inline instead of queueing it.
+    static MAIN: RefCell<MainState> = RefCell::new(MainState::default());
+}
+
+static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+/// Whether the caller is the thread that runs the event loop. Before a
+/// runtime exists there is no loop to post to, so assume yes and queue.
+fn on_main_thread() -> bool {
+    MAIN_THREAD
+        .get()
+        .is_none_or(|id| *id == std::thread::current().id())
+}
+
+/// How a call from this thread is delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// Apply now, before returning.
+    Inline,
+    /// Queue for the event loop.
+    Queued,
+}
+
+/// On the loop's thread work applies inline; elsewhere it is posted, which
+/// keeps the UI thread free of waiting on a webview.
+fn delivery(on_main_thread: bool) -> Delivery {
+    if on_main_thread {
+        Delivery::Inline
+    } else {
+        Delivery::Queued
+    }
+}
+
+fn lock_error() -> RuntimeError {
+    RuntimeError::MainThread("pending queue poisoned".into())
+}
+
+fn enqueue(queue: &Mutex<Vec<Pending>>, item: Pending) -> Result<(), RuntimeError> {
+    queue.lock().map_err(|_| lock_error())?.push(item);
+    Ok(())
+}
+
+fn drain_queue(queue: &Mutex<Vec<Pending>>) -> Result<Vec<Pending>, RuntimeError> {
+    Ok(std::mem::take(
+        &mut *queue.lock().map_err(|_| lock_error())?,
+    ))
+}
+
+/// Run `f` against the loop's state. `None` when that state is borrowed
+/// already (a call re-entered from inside a drain): the caller then posts
+/// instead of panicking.
+fn with_main_state<R>(f: impl FnOnce(&mut MainState) -> R) -> Option<R> {
+    MAIN.try_with(|main| {
+        let mut state = main.try_borrow_mut().ok()?;
+        Some(f(&mut state))
+    })
+    .ok()
+    .flatten()
+}
+
+/// Backend shared by every handle of one runtime.
+struct WryBackend {
+    shared: Arc<Shared>,
+}
+
+impl WryBackend {
+    fn send(&self, command: RuntimeCommand) -> Result<(), RuntimeError> {
+        self.shared
+            .proxy
+            .send_event(RuntimeEvent::Command(command))
+            .map_err(|_| RuntimeError::Closed)
+    }
+
+    /// Queues work from the loop's thread and wakes the loop to drain it.
+    fn queue(&self, item: Pending) -> Result<(), RuntimeError> {
+        enqueue(&self.shared.pending, item)?;
+        self.shared
+            .proxy
+            .send_event(RuntimeEvent::Wake)
+            .map_err(|_| RuntimeError::Closed)
+    }
+
+    fn evaluate(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError> {
+        if delivery(on_main_thread()) == Delivery::Inline {
+            // Already on the loop's thread: run the script now instead of
+            // queueing it behind the next event.
+            if let Some(result) = with_main_state(|state| evaluate_script(webview.0, js, state)) {
+                return result;
+            }
+            // State busy (re-entered from a drain): wake the loop to apply it.
+            enqueue(
+                &self.shared.pending,
+                Pending::EvaluateScript {
+                    webview: webview.0,
+                    js: js.to_string(),
+                },
+            )?;
+            return self
+                .shared
+                .proxy
+                .send_event(RuntimeEvent::Wake)
+                .map_err(|_| RuntimeError::Closed);
+        }
+        self.send(RuntimeCommand::EvaluateScript {
+            webview: webview.0,
+            js: js.to_string(),
+        })
+    }
+}
+
+impl RuntimeBackend for WryBackend {
+    fn create_window(&self, attrs: WindowAttributes) -> Result<WindowId, RuntimeError> {
+        let id = self.shared.next_window.fetch_add(1, Ordering::Relaxed);
+        if on_main_thread() {
+            self.queue(Pending::CreateWindow { id, attrs })?;
+            return Ok(WindowId(id));
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::CreateWindow { id, attrs, reply })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)??;
+        Ok(WindowId(id))
+    }
+
+    fn create_webview(
+        &self,
+        window: WindowId,
+        attrs: WebviewAttributes,
+    ) -> Result<WebviewId, RuntimeError> {
+        let id = self.shared.next_webview.fetch_add(1, Ordering::Relaxed);
+        if on_main_thread() {
+            self.queue(Pending::CreateWebview {
+                id,
+                window: window.0,
+                attrs,
+            })?;
+            return Ok(WebviewId(id));
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::CreateWebview {
+            id,
+            window: window.0,
+            attrs,
+            reply,
+        })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)??;
+        Ok(WebviewId(id))
+    }
+
+    fn run_on_main_thread(&self, f: Box<dyn FnOnce() + Send>) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            self.queue(Pending::Task(f))
+        } else {
+            self.send(RuntimeCommand::Task(f))
+        }
+    }
+
+    fn evaluate_script(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError> {
+        self.evaluate(webview, js)
+    }
+
+    fn set_window_title(&self, window: WindowId, title: &str) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            return self.queue(Pending::SetWindowTitle {
+                window: window.0,
+                title: title.to_string(),
+            });
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::SetWindowTitle {
+            window: window.0,
+            title: title.to_string(),
+            reply,
+        })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)?
+    }
+
+    fn focus_window(&self, window: WindowId) {
+        // tao reports no result for focus, so there is nothing to wait for.
+        let _ = if on_main_thread() {
+            self.queue(Pending::FocusWindow { window: window.0 })
+        } else {
+            self.send(RuntimeCommand::FocusWindow { window: window.0 })
+        };
+    }
+
+    fn close_window(&self, window: WindowId) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            return self.queue(Pending::CloseWindow { window: window.0 });
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::CloseWindow {
+            window: window.0,
+            reply,
+        })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)?
+    }
+
+    fn event_proxy(&self) -> EventProxy {
+        let proxy = self.shared.proxy.clone();
+        EventProxy::new(move |event: rattlekit_runtime::RuntimeEvent| {
+            if matches!(event, rattlekit_runtime::RuntimeEvent::Exit) {
+                proxy
+                    .send_event(RuntimeEvent::Exit)
+                    .map_err(|_| RuntimeError::Closed)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Handle to a running wry runtime, with the runtime-specific extensions.
+#[derive(Clone)]
+pub struct WryRuntimeHandle {
+    runtime: RuntimeHandle,
+    backend: Arc<WryBackend>,
+}
+
+impl WryRuntimeHandle {
+    /// Evaluates `js` in the webview identified by `webview`.
+    pub fn evaluate_script(&self, webview: WebviewId, js: &str) -> Result<(), RuntimeError> {
+        self.backend.evaluate(webview, js)
+    }
+}
+
+impl Deref for WryRuntimeHandle {
+    type Target = RuntimeHandle;
+
+    fn deref(&self) -> &RuntimeHandle {
+        &self.runtime
+    }
+}
+
+/// tao/wry implementation of the RattleKit runtime.
+pub struct WryRuntime {
+    event_loop: EventLoop<RuntimeEvent>,
+    shared: Arc<Shared>,
+    backend: Arc<WryBackend>,
+    handle: RuntimeHandle,
+    webviews: Option<Arc<Mutex<HashMap<String, WebviewId>>>>,
+    windows: Option<Arc<Mutex<HashMap<String, WindowId>>>>,
+    /// Worker pool to drain and exit hook to run when the loop exits.
+    exit: Option<(ExitWork, Box<dyn FnOnce()>)>,
+}
+
+impl WryRuntime {
+    /// Handle that also exposes wry-specific operations such as
+    /// [`WryRuntimeHandle::evaluate_script`].
+    pub fn wry_handle(&self) -> WryRuntimeHandle {
+        WryRuntimeHandle {
+            runtime: self.handle.clone(),
+            backend: self.backend.clone(),
+        }
+    }
+
+    /// Tracks the app's window-label -> webview map, so a closed window's
+    /// label is dropped from it when the window goes away.
+    pub fn track_webviews(mut self, webviews: Arc<Mutex<HashMap<String, WebviewId>>>) -> Self {
+        self.webviews = Some(webviews);
+        self
+    }
+
+    /// Tracks the app's window-label -> window map, so a closed window's
+    /// label is dropped from it too.
+    pub fn track_windows(mut self, windows: Arc<Mutex<HashMap<String, WindowId>>>) -> Self {
+        self.windows = Some(windows);
+        self
+    }
+
+    /// Makes the loop's exit path drain `work` and then run `on_exit`.
+    ///
+    /// The exit path waits for `work` to finish, at most
+    /// [`EXIT_DRAIN_TIMEOUT`], and logs how many commands are still running
+    /// after that. `on_exit` runs after the drain, in the order it was
+    /// registered when it was built from several hooks.
+    pub fn run_exit(mut self, work: Box<dyn DrainWork>, on_exit: Box<dyn FnOnce()>) -> Self {
+        self.exit = Some((ExitWork { work }, on_exit));
+        self
+    }
+}
+
+impl Runtime for WryRuntime {
+    fn new() -> Self {
+        // tao requires the event loop on the main thread; record it so
+        // off-thread callers post instead of queueing.
+        let _ = MAIN_THREAD.set(std::thread::current().id());
+        let event_loop = EventLoopBuilder::<RuntimeEvent>::with_user_event().build();
+        let shared = Arc::new(Shared {
+            proxy: event_loop.create_proxy(),
+            next_window: AtomicU32::new(0),
+            next_webview: AtomicU32::new(0),
+            pending: Mutex::new(Vec::new()),
+        });
+        let backend = Arc::new(WryBackend {
+            shared: shared.clone(),
+        });
+        let handle = RuntimeHandle::new(backend.clone());
+        Self {
+            event_loop,
+            shared,
+            backend,
+            handle,
+            webviews: None,
+            windows: None,
+            exit: None,
+        }
+    }
+
+    fn handle(&self) -> RuntimeHandle {
+        self.handle.clone()
+    }
+
+    fn run(
+        self,
+        callback: impl FnOnce(&RuntimeHandle) -> Result<(), RuntimeError> + 'static,
+    ) -> Result<(), RuntimeError> {
+        let _ = MAIN_THREAD.set(std::thread::current().id());
+        let WryRuntime {
+            mut event_loop,
+            shared,
+            handle,
+            webviews,
+            windows,
+            exit,
+            ..
+        } = self;
+        MAIN.with(|main| {
+            let mut state = main.borrow_mut();
+            state.webviews = webviews;
+            state.window_labels = windows;
+            if let Some((work, on_exit)) = exit {
+                state.exit_work = Some(work);
+                state.on_exit = Some(on_exit);
+            }
+        });
+        let proxy = shared.proxy.clone();
+
+        callback(&handle)?;
+        MAIN.with(|main| drain_pending(&shared, &proxy, &event_loop, &mut main.borrow_mut()))?;
+        if MAIN.with(|main| main.borrow().windows.is_empty()) {
+            // Nothing to show: running the loop would idle forever.
+            return Err(RuntimeError::Window("no window was created".into()));
+        }
+        let (mut exit_work, mut on_exit) = MAIN.with(|main| {
+            let mut state = main.borrow_mut();
+            (state.exit_work.take(), state.on_exit.take())
+        });
+
+        // `run_return`, not `run`: tao's `run` exits the process from the loop
+        // and never returns, so the drain and the app's exit hook below could
+        // never run. The callback still gets every event; the loop ends on
+        // `ControlFlow::Exit`. Window and webview failures after the callback
+        // post `Exit` through the proxy.
+        event_loop.run_return(move |event, target, control_flow| {
+            // Every source of an exit request funnels into `exit`, applied
+            // once at the end of the event: closing the last window must end
+            // the loop.
+            let mut exit = MAIN
+                .with(|main| drain_pending(&shared, &proxy, target, &mut main.borrow_mut()))
+                .inspect_err(|error| eprintln!("rattlekit: {error}"))
+                .is_err();
+            match event {
+                Event::NewEvents(_) => *control_flow = ControlFlow::Wait,
+                Event::UserEvent(RuntimeEvent::Wake) => {}
+                Event::UserEvent(RuntimeEvent::Exit) => *control_flow = ControlFlow::Exit,
+                Event::UserEvent(RuntimeEvent::Command(command)) => {
+                    exit |= apply_command(command, target)
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    window_id,
+                    ..
+                } => {
+                    let remaining = MAIN.with(|main| {
+                        let mut state = main.borrow_mut();
+                        let closed = state
+                            .windows
+                            .iter()
+                            .find(|(_, entry)| entry.window.id() == window_id)
+                            .map(|(_, entry)| entry.label.clone());
+                        state
+                            .windows
+                            .retain(|_, entry| entry.window.id() != window_id);
+                        if let Some(label) = closed {
+                            forget_window(&state, &label);
+                        }
+                        state.windows.len()
+                    });
+                    exit |= exits_after_close(remaining);
+                }
+                _ => {}
+            }
+            if exit {
+                *control_flow = ControlFlow::Exit;
+            }
+        });
+        let _ = finish_exit(&mut exit_work, EXIT_DRAIN_TIMEOUT, &mut on_exit);
+        Ok(())
+    }
+}
+
+/// Whether closing a window should end the event loop.
+fn exits_after_close(remaining: usize) -> bool {
+    remaining == 0
+}
+
+/// How long the exit path waits for queued commands before running the
+/// app's exit hooks anyway. A command stuck past this is reported and the
+/// process still exits: a hung command must not trap the user in a window
+/// that is already gone.
+pub const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs the exit path once: drain the worker pool for at most `timeout`,
+/// then run the app's exit hook. The still-running commands are logged when
+/// the timeout expires; the real loop uses [`EXIT_DRAIN_TIMEOUT`].
+fn finish_exit(
+    exit: &mut Option<ExitWork>,
+    timeout: Duration,
+    on_exit: &mut Option<Box<dyn FnOnce()>>,
+) -> usize {
+    let Some(ExitWork { mut work }) = exit.take() else {
+        return 0;
+    };
+    let still_running = work.drain(timeout);
+    if still_running > 0 {
+        eprintln!(
+            "rattlekit: exit after {}s with {still_running} command(s) still running",
+            timeout.as_secs()
+        );
+    }
+    if let Some(hook) = on_exit.take() {
+        hook();
+    }
+    still_running
+}
+
+/// One-shot state of the exit path, taken by [`finish_exit`].
+struct ExitWork {
+    work: Box<dyn DrainWork>,
+}
+
+/// Applies every queued item; returns whether the event loop should exit
+/// (the last window was closed). A failed window or webview creation is fatal
+/// for the app (nothing can be shown), so it is reported and the loop is asked
+/// to exit instead of idling forever; a failed script evaluation is only
+/// logged.
+fn drain_pending(
+    shared: &Shared,
+    proxy: &EventLoopProxy<RuntimeEvent>,
+    target: &EventLoopWindowTarget<RuntimeEvent>,
+    state: &mut MainState,
+) -> Result<bool, RuntimeError> {
+    let mut failure = None;
+    let mut exit = false;
+    loop {
+        let Ok(items) = drain_queue(&shared.pending) else {
+            return Err(lock_error());
+        };
+        if items.is_empty() {
+            break;
+        }
+        for item in items {
+            // Only a failed window or webview creation leaves the app with
+            // nothing to show; a failed script evaluation is not fatal.
+            let fatal = matches!(
+                item,
+                Pending::CreateWindow { .. } | Pending::CreateWebview { .. }
+            );
+            match apply_pending(item, target, state) {
+                Ok(closed) => exit |= closed,
+                Err(error) => {
+                    if fatal {
+                        failure.get_or_insert(error);
+                    } else {
+                        eprintln!("rattlekit: {error}");
+                    }
+                }
+            }
+        }
+    }
+    if let Some(error) = failure {
+        let _ = proxy.send_event(RuntimeEvent::Exit);
+        return Err(error);
+    }
+    Ok(exit)
+}
+
+/// Applies one queued item; returns whether the event loop should exit.
+fn apply_pending(
+    item: Pending,
+    target: &EventLoopWindowTarget<RuntimeEvent>,
+    state: &mut MainState,
+) -> Result<bool, RuntimeError> {
+    match item {
+        Pending::CreateWindow { id, attrs } => {
+            create_window(id, attrs, target, state).map(|_| false)
+        }
+        Pending::CreateWebview { id, window, attrs } => {
+            create_webview(id, window, attrs, state).map(|_| false)
+        }
+        Pending::EvaluateScript { webview, js } => {
+            evaluate_script(webview, &js, state).map(|_| false)
+        }
+        Pending::SetWindowTitle { window, title } => {
+            set_window_title(window, &title, state).map(|_| false)
+        }
+        Pending::FocusWindow { window } => focus_window(window, state).map(|_| false),
+        // Closing the last window must end the loop, not just remove it.
+        Pending::CloseWindow { window } => close_window(window, state),
+        Pending::Task(task) => {
+            task();
+            Ok(false)
+        }
+    }
+}
+
+/// Applies one posted command; returns whether the event loop should exit.
+fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<RuntimeEvent>) -> bool {
+    match command {
+        RuntimeCommand::CreateWindow { id, attrs, reply } => {
+            let result = MAIN.with(|main| create_window(id, attrs, target, &mut main.borrow_mut()));
+            let _ = reply.send(result);
+        }
+        RuntimeCommand::CreateWebview {
+            id,
+            window,
+            attrs,
+            reply,
+        } => {
+            let result =
+                MAIN.with(|main| create_webview(id, window, attrs, &mut main.borrow_mut()));
+            let _ = reply.send(result);
+        }
+        RuntimeCommand::EvaluateScript { webview, js } => {
+            let result = MAIN.with(|main| evaluate_script(webview, &js, &main.borrow()));
+            if let Err(error) = result {
+                eprintln!("rattlekit: {error}");
+            }
+        }
+        RuntimeCommand::SetWindowTitle {
+            window,
+            title,
+            reply,
+        } => {
+            let result = MAIN.with(|main| set_window_title(window, &title, &mut main.borrow_mut()));
+            let _ = reply.send(result);
+        }
+        RuntimeCommand::FocusWindow { window } => {
+            let result = MAIN.with(|main| focus_window(window, &mut main.borrow_mut()));
+            if let Err(error) = result {
+                eprintln!("rattlekit: {error}");
+            }
+        }
+        RuntimeCommand::CloseWindow { window, reply } => {
+            let result = MAIN.with(|main| close_window(window, &mut main.borrow_mut()));
+            match result {
+                Ok(exit) => {
+                    let _ = reply.send(Ok(()));
+                    return exit;
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            }
+        }
+        RuntimeCommand::Task(task) => task(),
+    }
+    false
+}
+
+fn create_window(
+    id: u32,
+    attrs: WindowAttributes,
+    target: &EventLoopWindowTarget<RuntimeEvent>,
+    state: &mut MainState,
+) -> Result<(), RuntimeError> {
+    let mut builder = WindowBuilder::new()
+        .with_title(attrs.title.clone())
+        .with_inner_size(LogicalSize::new(attrs.width, attrs.height))
+        .with_resizable(attrs.resizable);
+    if let (Some(min_width), Some(min_height)) = (attrs.min_width, attrs.min_height) {
+        builder = builder.with_min_inner_size(LogicalSize::new(min_width, min_height));
+    }
+    let window = builder
+        .build(target)
+        .map_err(|error| RuntimeError::Window(error.to_string()))?;
+    state.windows.insert(
+        id,
+        WindowState {
+            label: attrs.label,
+            webviews: Vec::new(),
+            window,
+        },
+    );
+    Ok(())
+}
+
+fn create_webview(
+    id: u32,
+    window: u32,
+    attrs: WebviewAttributes,
+    state: &mut MainState,
+) -> Result<(), RuntimeError> {
+    let WindowState {
+        label,
+        window: tao_window,
+        webviews,
+    } = state
+        .windows
+        .get_mut(&window)
+        .ok_or_else(|| RuntimeError::Window(format!("unknown window {window}")))?;
+
+    let WebviewAttributes {
+        url,
+        initialization_script,
+        ipc_handler,
+        custom_protocols,
+        allowed_origins,
+    } = attrs;
+    let mut builder = WebViewBuilder::new().with_url(url);
+    for script in initialization_script {
+        builder = builder.with_initialization_script(script);
+    }
+    if let Some(handler) = ipc_handler {
+        let label = label.clone();
+        builder = builder.with_ipc_handler(move |request: wry::http::Request<String>| {
+            handler(ipc_message(&label, &request));
+        });
+    }
+    let mut schemes = Vec::new();
+    for protocol in custom_protocols {
+        schemes.push(protocol.name.clone());
+        let handler = protocol.handler;
+        builder = builder.with_custom_protocol(protocol.name, move |_id, request| {
+            let asset = AssetRequest {
+                uri: request.uri().to_string(),
+                method: request.method().to_string(),
+            };
+            let response = handler(asset);
+            let status = wry::http::StatusCode::from_u16(response.status)
+                .unwrap_or(wry::http::StatusCode::INTERNAL_SERVER_ERROR);
+            let mut builder = wry::http::Response::builder().status(status);
+            for (name, value) in &response.headers {
+                builder = builder.header(name, value);
+            }
+            builder
+                .body(response.body)
+                .unwrap_or_else(|_| wry::http::Response::new(Cow::Owned(Vec::new())))
+        });
+    }
+
+    let webview = build_webview(builder, tao_window, &schemes, &allowed_origins)?;
+    webviews.push((id, webview));
+    Ok(())
+}
+
+/// Whether `url` may be navigated to: the app's custom protocol, a blank
+/// page, or one of the extra allowed origins (the dev server). Anything
+/// else (http, https, file, data) is rejected.
+fn navigation_allowed(url: &str, schemes: &[String], allowed_origins: &[String]) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    if origin_matches(url, allowed_origins) {
+        return true;
+    }
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        schemes
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
+    })
+}
+
+/// The IPC message for a request posted by the webview of `window`.
+fn ipc_message(window: &str, request: &wry::http::Request<String>) -> IpcMessage {
+    IpcMessage {
+        window: window.to_string(),
+        uri: request.uri().to_string(),
+        body: request.body().clone(),
+    }
+}
+
+fn build_webview<'a>(
+    builder: WebViewBuilder<'a>,
+    window: &'a Window,
+    schemes: &[String],
+    allowed_origins: &[String],
+) -> Result<WebView, RuntimeError> {
+    // Only the app's own protocol (and the configured dev origin) may be
+    // navigated to: a page loaded from elsewhere must never inherit the
+    // IPC bridge.
+    let schemes = schemes.to_vec();
+    let allowed_origins = allowed_origins.to_vec();
+    let builder = builder
+        .with_navigation_handler(move |url| navigation_allowed(&url, &schemes, &allowed_origins));
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| RuntimeError::Webview("window has no gtk container".into()))?;
+        builder
+            .build_gtk(vbox)
+            .map_err(|error| RuntimeError::Webview(error.to_string()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        builder
+            .build(window)
+            .map_err(|error| RuntimeError::Webview(error.to_string()))
+    }
+}
+
+/// Mutable entry of window `id`, or an error naming the unknown id.
+fn window_entry<V>(windows: &mut HashMap<u32, V>, id: u32) -> Result<&mut V, RuntimeError> {
+    windows
+        .get_mut(&id)
+        .ok_or_else(|| RuntimeError::Window(format!("unknown window {id}")))
+}
+
+/// Removes window `id`; returns whether the event loop should exit.
+fn take_window<V>(windows: &mut HashMap<u32, V>, id: u32) -> Result<bool, RuntimeError> {
+    windows
+        .remove(&id)
+        .ok_or_else(|| RuntimeError::Window(format!("unknown window {id}")))?;
+    Ok(exits_after_close(windows.len()))
+}
+
+fn set_window_title(id: u32, title: &str, state: &mut MainState) -> Result<(), RuntimeError> {
+    window_entry(&mut state.windows, id)?
+        .window
+        .set_title(title);
+    Ok(())
+}
+
+fn focus_window(id: u32, state: &mut MainState) -> Result<(), RuntimeError> {
+    window_entry(&mut state.windows, id)?.window.set_focus();
+    Ok(())
+}
+
+/// Closes window `id`; returns whether the event loop should exit. The
+/// webviews drop before the window because of `WindowState`'s field order.
+fn close_window(id: u32, state: &mut MainState) -> Result<bool, RuntimeError> {
+    let label = state.windows.get(&id).map(|entry| entry.label.clone());
+    let exit = take_window(&mut state.windows, id)?;
+    if let Some(label) = label {
+        forget_window(state, &label);
+    }
+    Ok(exit)
+}
+
+/// Drops `label` from the app's window and webview maps, when tracked.
+fn forget_window(state: &MainState, label: &str) {
+    if let Some(webviews) = &state.webviews {
+        lock_or_recover(webviews).remove(label);
+    }
+    if let Some(windows) = &state.window_labels {
+        lock_or_recover(windows).remove(label);
+    }
+}
+
+// A poisoned lock only means some other thread panicked while holding it;
+// the guarded data is still consistent, so recover instead of panicking too.
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn evaluate_script(webview: u32, js: &str, state: &MainState) -> Result<(), RuntimeError> {
+    for entry in state.windows.values() {
+        if let Some((_, view)) = entry.webviews.iter().find(|(id, _)| *id == webview) {
+            return view
+                .evaluate_script(js)
+                .map_err(|error| RuntimeError::Webview(error.to_string()));
+        }
+    }
+    Err(RuntimeError::UnknownWebview(WebviewId(webview)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn pending_queue_keeps_fifo_order() {
+        let queue = Mutex::new(Vec::new());
+        enqueue(
+            &queue,
+            Pending::CreateWindow {
+                id: 0,
+                attrs: WindowAttributes::default(),
+            },
+        )
+        .expect("enqueue");
+        enqueue(
+            &queue,
+            Pending::CreateWindow {
+                id: 1,
+                attrs: WindowAttributes::default(),
+            },
+        )
+        .expect("enqueue");
+
+        let mut drained = drain_queue(&queue).expect("drain").into_iter();
+        assert!(matches!(
+            drained.next(),
+            Some(Pending::CreateWindow { id: 0, .. })
+        ));
+        assert!(matches!(
+            drained.next(),
+            Some(Pending::CreateWindow { id: 1, .. })
+        ));
+        assert!(drained.next().is_none());
+        assert!(drain_queue(&queue).expect("drain").is_empty());
+    }
+
+    #[test]
+    fn main_thread_evaluates_inline_other_threads_post() {
+        assert_eq!(delivery(true), Delivery::Inline);
+        assert_eq!(delivery(false), Delivery::Queued);
+    }
+
+    #[test]
+    fn ipc_message_carries_the_window_label() {
+        let request = wry::http::Request::builder()
+            .uri("ipc://localhost")
+            .body("<json>".to_string())
+            .unwrap();
+        let message = ipc_message("settings", &request);
+        assert_eq!(message.window, "settings");
+        assert_eq!(message.body, "<json>");
+        assert_eq!(message.uri, "ipc://localhost/");
+    }
+
+    #[test]
+    fn navigation_is_limited_to_the_app_protocol() {
+        let schemes = vec!["rattlekit".to_string()];
+        assert!(navigation_allowed(
+            "rattlekit://localhost/index.html",
+            &schemes,
+            &[]
+        ));
+        assert!(navigation_allowed("about:blank", &schemes, &[]));
+        for url in [
+            "http://example.com/",
+            "https://example.com/",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+        ] {
+            assert!(
+                !navigation_allowed(url, &schemes, &[]),
+                "{url} must not navigate"
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_accepts_the_app_origin_it_is_passed() {
+        // app.rs derives the platform's app origin and passes it in; here
+        // it must be accepted, whatever the platform.
+        let schemes = vec!["rattlekit".to_string()];
+        let origins = vec![
+            "rattlekit://localhost".to_string(),
+            "http://rattlekit.localhost".to_string(),
+        ];
+        assert!(navigation_allowed(
+            "rattlekit://localhost/index.html",
+            &schemes,
+            &origins
+        ));
+        assert!(navigation_allowed(
+            "http://rattlekit.localhost/index.html",
+            &schemes,
+            &origins
+        ));
+        assert!(!navigation_allowed(
+            "http://rattlekit.evil/index.html",
+            &schemes,
+            &origins
+        ));
+        assert!(!navigation_allowed(
+            "http://evil.localhost/index.html",
+            &schemes,
+            &origins
+        ));
+    }
+
+    #[test]
+    fn navigation_accepts_configured_origins_only() {
+        let schemes = vec!["rattlekit".to_string()];
+        let origins = vec!["http://localhost:5173".to_string()];
+        assert!(navigation_allowed(
+            "http://localhost:5173/",
+            &schemes,
+            &origins
+        ));
+        assert!(navigation_allowed(
+            "http://localhost:5173/app?x=1",
+            &schemes,
+            &origins
+        ));
+        assert!(navigation_allowed(
+            "HTTP://LocalHost:5173/",
+            &schemes,
+            &origins
+        ));
+        for url in [
+            "http://localhost:51730/",
+            "http://localhost:5173.evil.com/",
+            "https://localhost:5173/",
+            "http://example.com/",
+        ] {
+            assert!(
+                !navigation_allowed(url, &schemes, &origins),
+                "{url} must not navigate"
+            );
+        }
+    }
+
+    #[test]
+    fn closing_last_window_exits() {
+        assert!(exits_after_close(0));
+        assert!(!exits_after_close(1));
+    }
+
+    #[test]
+    fn closing_the_last_window_reports_exit() {
+        // A close that leaves no window behind must ask the loop to exit.
+        let mut windows = HashMap::from([(0u32, "a"), (1, "b")]);
+        assert!(!take_window(&mut windows, 0).expect("window 0 exists"));
+        assert!(take_window(&mut windows, 1).expect("window 1 exists"));
+    }
+
+    #[test]
+    fn take_window_removes_only_the_named_window() {
+        let mut windows = HashMap::from([(0u32, "a"), (1, "b")]);
+        assert!(!take_window(&mut windows, 0).expect("window 0 exists"));
+        assert_eq!(windows.keys().copied().collect::<Vec<_>>(), vec![1]);
+        assert!(take_window(&mut windows, 1).expect("window 1 exists"));
+        assert!(windows.is_empty());
+    }
+
+    #[test]
+    fn unknown_window_is_an_error() {
+        let mut windows = HashMap::from([(0u32, "a")]);
+        for error in [
+            take_window(&mut windows, 7).unwrap_err(),
+            window_entry(&mut windows, 7).err().unwrap(),
+        ] {
+            assert!(
+                matches!(error, RuntimeError::Window(ref message) if message == "unknown window 7")
+            );
+        }
+        assert!(window_entry(&mut windows, 0).is_ok());
+    }
+
+    /// A `DrainWork` fake: sleeps like a slow command, recording when it
+    /// finished, then reports `left` items as still running.
+    struct SlowDrain {
+        delay: Duration,
+        left: usize,
+        order: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+
+    impl DrainWork for SlowDrain {
+        fn drain(&mut self, timeout: Duration) -> usize {
+            let waited = self.delay.min(timeout);
+            std::thread::sleep(waited);
+            if self.delay <= timeout {
+                self.order.lock().unwrap().push("command");
+            }
+            self.left
+        }
+    }
+
+    fn exit_state(work: Box<dyn DrainWork>) -> Option<ExitWork> {
+        Some(ExitWork { work })
+    }
+
+    #[test]
+    fn exit_waits_for_a_slow_command_before_the_callback() {
+        // A 100ms command and a callback that records order in a shared Vec:
+        // the callback must observe the command already finished.
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut exit = exit_state(Box::new(SlowDrain {
+            delay: Duration::from_millis(100),
+            left: 0,
+            order: Arc::clone(&order),
+        }));
+        let callback_order = Arc::clone(&order);
+        let mut on_exit: Option<Box<dyn FnOnce()>> = Some(Box::new(move || {
+            callback_order.lock().unwrap().push("callback");
+        }));
+        let start = std::time::Instant::now();
+        let left = finish_exit(&mut exit, EXIT_DRAIN_TIMEOUT, &mut on_exit);
+        assert!(start.elapsed() < EXIT_DRAIN_TIMEOUT);
+        assert_eq!(left, 0);
+        assert_eq!(*order.lock().unwrap(), ["command", "callback"]);
+        assert!(on_exit.is_none());
+    }
+
+    #[test]
+    fn exit_returns_after_the_timeout_with_a_stuck_command() {
+        // The fake takes far longer than the timeout: the exit must return
+        // at the timeout anyway and report the command as still running.
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut exit = exit_state(Box::new(SlowDrain {
+            delay: Duration::from_secs(30),
+            left: 1,
+            order: Arc::clone(&order),
+        }));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let callback_ran = Arc::clone(&ran);
+        let mut on_exit: Option<Box<dyn FnOnce()>> = Some(Box::new(move || {
+            callback_ran.fetch_add(1, Ordering::SeqCst);
+        }));
+        let timeout = Duration::from_millis(100);
+        let start = std::time::Instant::now();
+        let left = finish_exit(&mut exit, timeout, &mut on_exit);
+        // Bounded by the timeout, not by the stuck command.
+        assert!(start.elapsed() >= timeout);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // Reported as still running, and the callback ran anyway.
+        assert_eq!(left, 1);
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        // The command never finished, so it never recorded itself.
+        assert!(order.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn exit_callbacks_run_in_registration_order() {
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut exit = exit_state(Box::new(SlowDrain {
+            delay: Duration::from_millis(10),
+            left: 0,
+            order: Arc::clone(&order),
+        }));
+        // Built the way the app builds it: registration order, first to last.
+        let hooks: Vec<Box<dyn FnOnce() + Send>> = ["first", "second"]
+            .into_iter()
+            .map(|name| {
+                let order = Arc::clone(&order);
+                Box::new(move || order.lock().unwrap().push(name)) as Box<dyn FnOnce() + Send>
+            })
+            .collect();
+        let mut on_exit: Option<Box<dyn FnOnce()>> = Some(Box::new(move || {
+            for hook in hooks {
+                hook();
+            }
+        }));
+        let left = finish_exit(&mut exit, EXIT_DRAIN_TIMEOUT, &mut on_exit);
+        assert_eq!(left, 0);
+        // The drain finished before either callback ran.
+        assert_eq!(*order.lock().unwrap(), ["command", "first", "second"]);
+    }
+}

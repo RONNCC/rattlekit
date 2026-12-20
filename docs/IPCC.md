@@ -1,6 +1,6 @@
 # IPCC: the IPC protocol
 
-Every frontend/backend message is one JSON envelope. The bridge JS is injected into the webview with `with_initialization_script`; it defines `window.__RATTLER__` and `window.rattler`.
+Every frontend/backend message is one JSON envelope. The bridge JS is injected into the webview with `with_initialization_script`; it defines `window.__RATTLEKIT__` and `window.rattlekit`.
 
 ## Envelope
 
@@ -17,7 +17,7 @@ window.ipc.postMessage(JSON.stringify({ id, command, payload }))
 Host to JS, response:
 
 ```js
-window.__RATTLER__.resolve(id, ok, payload)
+window.__RATTLEKIT__.resolve(id, ok, payload)
 ```
 
 `ok` is a boolean. On success `payload` is the handler's JSON result. On failure it is an error object (below).
@@ -25,7 +25,7 @@ window.__RATTLER__.resolve(id, ok, payload)
 Host to JS, event:
 
 ```js
-window.__RATTLER__.emit(event, payload)
+window.__RATTLEKIT__.emit(event, payload)
 ```
 
 ## bridge.js API
@@ -33,7 +33,7 @@ window.__RATTLER__.emit(event, payload)
 The injected bridge exposes exactly two calls:
 
 ```js
-window.rattler = {
+window.rattlekit = {
   invoke(command, payload, options),   // Promise resolving to the handler result
   listen(event, cb),                  // subscribe cb(payload) to backend events
 }
@@ -43,7 +43,7 @@ window.rattler = {
 
 - `timeoutMs`: how long to wait before rejecting with `{ error: "invoke timed out", code: "timeout", command }`. Default 30000. `0` disables the timeout.
 
-`window.__RATTLER__.resolve` and `window.__RATTLER__.emit` are the low-level hooks the host calls; app code uses `window.rattler`.
+`window.__RATTLEKIT__.resolve` and `window.__RATTLEKIT__.emit` are the low-level hooks the host calls; app code uses `window.rattlekit`.
 
 ## Error shape
 

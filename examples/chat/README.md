@@ -8,14 +8,14 @@ short deterministic script, says so, and suggests RattleKit commands to try.
 
 ## What it shows
 
-- **IPC invoke.** `window.rattler.invoke(command, payload)` (a Promise) calls
+- **IPC invoke.** `window.rattlekit.invoke(command, payload)` (a Promise) calls
   the host commands `chat_new`, `chat_list`, `chat_history`, `chat_send` and
   `chat_delete`.
 - **Events.** `chat_send` returns an ack at once and streams the reply word by
   word from a spawned thread:
-  `rattler::event::emit_to_frontend("chat:chunk", json!({"id", "text"}))`,
+  `rattlekit::event::emit_to_frontend("chat:chunk", json!({"id", "text"}))`,
   ending with `chat:done`. The page listens with
-  `window.rattler.listen(name, cb)` and appends the chunks.
+  `window.rattlekit.listen(name, cb)` and appends the chunks.
 - **ACL.** Every command in `generate_handler!` is allow-listed in
   `capabilities/default.json` (`allow-chat-new`, …, `core:default` for
   listen). Anything else is denied.
@@ -28,11 +28,11 @@ short deterministic script, says so, and suggests RattleKit commands to try.
 
 ```
 chat/
-├── rattler.json              window "main" 1120x760, ui/ as frontend
+├── rattlekit.json              window "main" 1120x760, ui/ as frontend
 ├── capabilities/default.json what the webview may call
 ├── host/
 │   ├── Cargo.toml
-│   ├── build.rs              rattler_build::build()
+│   ├── build.rs              rattlekit_build::build()
 │   └── src/main.rs           commands, in-memory state, streaming thread
 └── ui/
     ├── index.html
@@ -44,7 +44,7 @@ chat/
 
 ```sh
 cd examples/chat/host
-RATTLER_CONFIG=../rattler.json cargo run
+RATTLEKIT_CONFIG=../rattlekit.json cargo run
 ```
 
 A 1120×760 window titled **Chat** opens. Type a message and press Enter

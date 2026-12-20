@@ -1,0 +1,13 @@
+[package]
+name = "rattlekit-runtime-wry"
+description = "wry/tao webview runtime for RattleKit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rattlekit-runtime = { path = "../rattlekit-runtime" }
+wry = "0.55"
+tao = "0.35"
+thiserror = "2"

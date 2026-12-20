@@ -20,7 +20,7 @@ const activeStreaming = () => state.activeId != null && state.streams.has(state.
 
 async function call(command, payload) {
   try {
-    return await window.rattler.invoke(command, payload);
+    return await window.rattlekit.invoke(command, payload);
   } catch (error) {
     return { error: error && error.error ? error.error : String(error) };
   }
@@ -380,7 +380,7 @@ async function send(text) {
 
 // Events -----------------------------------------------------------------
 
-window.rattler.listen("chat:chunk", ({ id, text }) => {
+window.rattlekit.listen("chat:chunk", ({ id, text }) => {
   if (!state.streams.has(id)) return;
   state.streams.set(id, state.streams.get(id) + text);
   const bubble = $("transcript").querySelector(`.msg.streaming[data-id="${id}"] .bubble`);
@@ -389,7 +389,7 @@ window.rattler.listen("chat:chunk", ({ id, text }) => {
   scrollToEnd();
 });
 
-window.rattler.listen("chat:done", ({ id }) => {
+window.rattlekit.listen("chat:done", ({ id }) => {
   const full = state.streams.get(id);
   if (full === undefined) return;
   state.streams.delete(id);

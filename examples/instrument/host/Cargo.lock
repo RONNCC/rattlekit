@@ -963,8 +963,8 @@ dependencies = [
 name = "instrument-host"
 version = "0.0.1"
 dependencies = [
- "rattler",
- "rattler-build",
+ "rattlekit",
+ "rattlekit-build",
  "serde_json",
 ]
 
@@ -1603,30 +1603,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "rattler"
+name = "rattlekit"
 version = "0.0.1"
 dependencies = [
  "glob",
  "mime_guess",
  "percent-encoding",
- "rattler-config",
- "rattler-macros",
- "rattler-runtime",
- "rattler-runtime-wry",
+ "rattlekit-config",
+ "rattlekit-macros",
+ "rattlekit-runtime",
+ "rattlekit-runtime-wry",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "rattler-build"
+name = "rattlekit-build"
 version = "0.0.1"
 dependencies = [
- "rattler-config",
+ "rattlekit-config",
 ]
 
 [[package]]
-name = "rattler-config"
+name = "rattlekit-config"
 version = "0.0.1"
 dependencies = [
  "serde",
@@ -1635,27 +1635,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "rattler-macros"
+name = "rattlekit-macros"
 version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
- "rattler-config",
+ "rattlekit-config",
  "syn 2.0.119",
 ]
 
 [[package]]
-name = "rattler-runtime"
+name = "rattlekit-runtime"
 version = "0.0.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "rattler-runtime-wry"
+name = "rattlekit-runtime-wry"
 version = "0.0.1"
 dependencies = [
- "rattler-runtime",
+ "rattlekit-runtime",
  "tao",
  "thiserror 2.0.21",
  "wry",

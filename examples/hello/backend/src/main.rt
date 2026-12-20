@@ -2,12 +2,12 @@
 //!
 //! Written in Rattle. This file builds only with the Rattle toolchain
 //! (`rattle build`): cargo cannot compile .rt sources. The toolchain emits a
-//! static library that the Rust host links over the C ABI in `abi/rattler.h`.
+//! static library that the Rust host links over the C ABI in `abi/rattlekit.h`.
 //!
-//! The host provides `rattler_host`; this module exports
-//! `rattler_app_init`, `rattler_app_shutdown` and `rattler_dispatch`.
+//! The host provides `rattlekit_host`; this module exports
+//! `rattlekit_app_init`, `rattlekit_app_shutdown` and `rattlekit_dispatch`.
 
-// ---- ABI types, mirrored from abi/rattler.h ----
+// ---- ABI types, mirrored from abi/rattlekit.h ----
 
 // `void *` in the header.
 type RawPtr = *mut u8;
@@ -23,7 +23,7 @@ type EmitFn = extern "C" fn(
 type AbiVersionFn = extern "C" fn(user: RawPtr) -> u32;
 
 #[repr(C)]
-pub struct RattlerHost {
+pub struct RattleKitHost {
     pub user: RawPtr,
     pub emit: Option<EmitFn>,
     pub abi_version: Option<AbiVersionFn>,
@@ -38,14 +38,14 @@ const ABI_VERSION: u32 = 1;
 // Reply buffer size. A command reply larger than this is truncated.
 const MAX_REPLY: usize = 512;
 
-static mut HOST: *const RattlerHost = core::ptr::null();
+static mut HOST: *const RattleKitHost = core::ptr::null();
 
 // ---- Exported ABI ----
 
 /// Contract: `host` is non-null and valid for the lifetime of the app.
-/// Returns RATTLER_OK only when the host ABI version is one we speak.
+/// Returns RATTLEKIT_OK only when the host ABI version is one we speak.
 #[no_mangle]
-pub extern "C" fn rattler_app_init(host: *const RattlerHost) -> i32 {
+pub extern "C" fn rattlekit_app_init(host: *const RattleKitHost) -> i32 {
     if host.is_null() {
         return ERR;
     }
@@ -63,7 +63,7 @@ pub extern "C" fn rattler_app_init(host: *const RattlerHost) -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn rattler_app_shutdown() {
+pub extern "C" fn rattlekit_app_shutdown() {
     unsafe {
         HOST = core::ptr::null();
     }
@@ -74,10 +74,10 @@ pub extern "C" fn rattler_app_shutdown() {
 /// `out_cap` bytes.
 ///
 /// Two-phase buffer: with `out == null` only sizes the reply in `*out_len`
-/// and returns RATTLER_OK; otherwise copies the reply when it fits, else
-/// returns RATTLER_BUFFER_TOO_SMALL with the required size in `*out_len`.
+/// and returns RATTLEKIT_OK; otherwise copies the reply when it fits, else
+/// returns RATTLEKIT_BUFFER_TOO_SMALL with the required size in `*out_len`.
 #[no_mangle]
-pub extern "C" fn rattler_dispatch(
+pub extern "C" fn rattlekit_dispatch(
     command: *const u8,
     command_len: usize,
     payload: *const u8,

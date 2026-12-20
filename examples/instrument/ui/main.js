@@ -5,7 +5,7 @@ const ERROR = "backend unreachable";
 
 async function call(command, payload) {
   try {
-    return await window.rattler.invoke(command, payload);
+    return await window.rattlekit.invoke(command, payload);
   } catch (error) {
     return { error: error && error.error ? error.error : String(error) };
   }
@@ -29,7 +29,7 @@ function webviewName() {
 
 async function init() {
   try {
-    if (!window.rattler) return showNotice();
+    if (!window.rattlekit) return showNotice();
     const info = await call("system_info");
     if (info.error) return showNotice();
     fill("host", `${info.os} · ${info.arch}`);
@@ -119,7 +119,7 @@ const tickAt = new Intl.DateTimeFormat(undefined, { hourCycle: "h23" });
 let count = 0;
 
 function startFeed() {
-  window.rattler.listen("tick", (payload) => {
+  window.rattlekit.listen("tick", (payload) => {
     const line = document.createElement("li");
     const at = tickAt.format(new Date());
     line.textContent = `tick ${payload.n} · ${at}`;

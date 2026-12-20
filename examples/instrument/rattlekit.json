@@ -1,0 +1,36 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/main/schema/rattlekit.schema.json",
+  "productName": "Instrument",
+  "version": "0.0.1",
+  "identifier": "com.rattlekit.instrument",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": null,
+    "beforeBuildCommand": "",
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Instrument",
+        "width": 980,
+        "height": 720,
+        "resizable": true,
+        "minWidth": 520,
+        "minHeight": 420
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'",
+      "capabilities": [
+        "default"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": []
+  }
+}

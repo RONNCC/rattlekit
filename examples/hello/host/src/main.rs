@@ -1,5 +1,5 @@
-use rattler::ipc::{Invoke, InvokeResponse};
-use rattler::Manager;
+use rattlekit::ipc::{Invoke, InvokeResponse};
+use rattlekit::Manager;
 
 /// App state, registered with `Builder::manage` and read inside `greet`.
 struct Greeting {
@@ -16,14 +16,14 @@ fn greet(invoke: Invoke, state: &Manager) -> InvokeResponse {
     Ok(serde_json::json!({ "message": format!("{}, {name}!", greeting.prefix) }))
 }
 
-fn main() -> rattler::Result<()> {
+fn main() -> rattlekit::Result<()> {
     // One store, cloned into the handler so `greet` reads what `manage` inserted.
     let state = Manager::new();
     state.add_state(Greeting {
         prefix: "Hello",
     });
-    rattler::Builder::new()
+    rattlekit::Builder::new()
         .manager(state.clone())
         .invoke_handler(move |invoke: Invoke| greet(invoke, &state))
-        .run(rattler::generate_context!())
+        .run(rattlekit::generate_context!())
 }

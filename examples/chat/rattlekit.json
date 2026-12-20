@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/main/schema/rattlekit.schema.json",
+  "productName": "Chat",
+  "version": "0.0.1",
+  "identifier": "com.rattlekit.chat",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": null,
+    "beforeBuildCommand": "",
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "title": "Chat", "width": 1120, "height": 760, "resizable": true, "minWidth": 640, "minHeight": 480 }
+    ],
+    "security": { "csp": null, "capabilities": ["default"] }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": [] }
+}

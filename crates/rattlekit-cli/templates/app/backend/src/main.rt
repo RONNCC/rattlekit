@@ -1,0 +1,67 @@
+//! App backend. Exports the C ABI entry points (abi/rattlekit.h) and
+//! dispatches IPC commands from the host.
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattlekit_app_init(host: *const u8) -> i32 {
+    // The host struct lives for the whole app; nothing to copy.
+    let _ = host;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattlekit_app_shutdown() {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rattlekit_dispatch(
+    command: *const u8,
+    command_len: usize,
+    payload: *const u8,
+    payload_len: usize,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    let _ = (payload, payload_len);
+    if matches(command, command_len, b"greet") {
+        reply(b"{\"message\":\"hello from Rattle\"}", out, out_cap, out_len)
+    } else {
+        reply(b"{\"error\":\"unknown command\"}", out, out_cap, out_len)
+    }
+}
+
+// Two-phase buffer: call with out == NULL to size, then with out_cap >= *out_len.
+fn reply(body: &[u8], out: *mut u8, out_cap: usize, out_len: *mut usize) -> i32 {
+    if out_len.is_null() {
+        return 1;
+    }
+    unsafe {
+        *out_len = body.len();
+        if out.is_null() {
+            return 0;
+        }
+        if out_cap < body.len() {
+            return 2;
+        }
+        let mut i = 0;
+        while i < body.len() {
+            *out.add(i) = body[i];
+            i += 1;
+        }
+    }
+    0
+}
+
+// Byte-wise compare: the ABI passes a pointer and a length, not a slice.
+fn matches(ptr: *const u8, len: usize, expected: &[u8]) -> bool {
+    if ptr.is_null() || len != expected.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < len {
+        if unsafe { *ptr.add(i) } != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

@@ -2,7 +2,7 @@ const output = document.getElementById("output");
 const events = document.getElementById("events");
 
 document.getElementById("greet").addEventListener("click", () => {
-  window.rattler
+  window.rattlekit
     .invoke("greet", { name: "world" })
     .then((reply) => {
       output.textContent = reply.message;
@@ -14,7 +14,7 @@ document.getElementById("greet").addEventListener("click", () => {
     });
 });
 
-window.rattler.listen("tick", (payload) => {
+window.rattlekit.listen("tick", (payload) => {
   const line = document.createElement("p");
   line.textContent = `tick ${JSON.stringify(payload)}`;
   events.append(line);

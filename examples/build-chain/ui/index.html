@@ -13,7 +13,7 @@
     <p id="output"></p>
     <script>
       document.getElementById("ping").addEventListener("click", () => {
-        window.rattler
+        window.rattlekit
           .invoke("ping", { at: Date.now() })
           .then((reply) => {
             document.getElementById("output").textContent = JSON.stringify(reply);

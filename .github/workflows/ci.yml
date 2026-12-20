@@ -52,7 +52,7 @@ jobs:
       - name: Build example
         working-directory: examples/${{ matrix.example }}/host
         env:
-          RATTLER_CONFIG: ../rattler.json
+          RATTLEKIT_CONFIG: ../rattlekit.json
         run: cargo build
 
   macos:

@@ -19,7 +19,7 @@ right. Notes are stored by the Rust host, so they survive a restart.
 
 ```
 notes/
-├── rattler.json               app config (window "main", 1040x720, ui/ as frontend)
+├── rattlekit.json               app config (window "main", 1040x720, ui/ as frontend)
 ├── capabilities/default.json  what the webview may call
 ├── host/                      Rust binary: the note store and its commands
 │   ├── Cargo.toml
@@ -35,11 +35,11 @@ notes/
 
 ```sh
 cd host
-RATTLER_CONFIG=../rattler.json cargo run
+RATTLEKIT_CONFIG=../rattlekit.json cargo run
 ```
 
-The bridge is `window.rattler.invoke(command, payload)` (a Promise) and
-`window.rattler.listen(name, cb)`.
+The bridge is `window.rattlekit.invoke(command, payload)` (a Promise) and
+`window.rattlekit.listen(name, cb)`.
 
 ## Where notes persist
 

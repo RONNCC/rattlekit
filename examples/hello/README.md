@@ -1,10 +1,10 @@
 # hello
 
-The smallest Rattler app: one `greet` command.
+The smallest RattleKit app: one `greet` command.
 
 ```
 hello/
-├── rattler.json           app config (window "main", ui/ as frontend)
+├── rattlekit.json           app config (window "main", ui/ as frontend)
 ├── capabilities/default.json  what the webview may call
 ├── ui/                    HTML/JS frontend
 ├── backend/src/main.rt    Rattle backend (command handlers)
@@ -15,7 +15,7 @@ hello/
 
 ```sh
 cd host
-RATTLER_CONFIG=../rattler.json cargo run
+RATTLEKIT_CONFIG=../rattlekit.json cargo run
 ```
 
 A window opens. Clicking **greet** calls `invoke("greet", { name: "world" })`.
@@ -28,11 +28,11 @@ registered with `Builder::manage`.
 only builds with the Rattle toolchain, and the C ABI is not wired into the
 default IPC path: the Rust host does not link it.
 
-The host reads `RATTLER_CONFIG`, falling back to `rattler.json` in its own
+The host reads `RATTLEKIT_CONFIG`, falling back to `rattlekit.json` in its own
 directory, so point it at the app root config as above.
 
 ## Permissions
 
-`rattler.json` references `capabilities/default.json` (`"capabilities": ["default"]`), which allows `allow-greet` for the `main` window. Anything else is denied.
+`rattlekit.json` references `capabilities/default.json` (`"capabilities": ["default"]`), which allows `allow-greet` for the `main` window. Anything else is denied.
 
 `core:default` is also listed there, but it grants nothing today: `listen` and `emit` are implemented in the bridge JS, not as host commands (`CORE_DEFAULT_COMMANDS` is empty).

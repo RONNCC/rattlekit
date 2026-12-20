@@ -1,34 +1,34 @@
 # C ABI
 
-> Status: **experimental, and not wired into the default IPC path.** The Rust `rattler` runtime today runs a Rust `CommandHandler` (`ipc::CommandHandler`), not the Rattle backend. This ABI is the contract for linking one in; `crates/rattler/src/abi.rs` is not called from `app.rs` or `ipc.rs`. It is also **Linux-only**: the real symbols are declared only on `target_os = "linux"` with the `backend` feature (default off), and other platforms compile a stub that returns an unsupported error.
+> Status: **experimental, and not wired into the default IPC path.** The Rust `rattlekit` runtime today runs a Rust `CommandHandler` (`ipc::CommandHandler`), not the Rattle backend. This ABI is the contract for linking one in; `crates/rattlekit/src/abi.rs` is not called from `app.rs` or `ipc.rs`. It is also **Linux-only**: the real symbols are declared only on `target_os = "linux"` with the `backend` feature (default off), and other platforms compile a stub that returns an unsupported error.
 
-The host (Rust) calls the app backend (Rattle) through the C contract in [`abi/rattler.h`](../abi/rattler.h). The Rust declarations live in `crates/rattler/src/abi.rs`.
+The host (Rust) calls the app backend (Rattle) through the C contract in [`abi/rattlekit.h`](../abi/rattlekit.h). The Rust declarations live in `crates/rattlekit/src/abi.rs`.
 
 ## Version
 
-`#define RATTLER_ABI_VERSION 1`
+`#define RATTLEKIT_ABI_VERSION 1`
 
-The host passes its own version in `rattler_host.abi_version`. The backend must refuse to initialize if the host's version does not match the one it was built against.
+The host passes its own version in `rattlekit_host.abi_version`. The backend must refuse to initialize if the host's version does not match the one it was built against.
 
 ## Return codes
 
 | Code | Value | Meaning |
 |------|-------|---------|
-| `RATTLER_OK` | 0 | success |
-| `RATTLER_ERR` | 1 | failure |
-| `RATTLER_BUFFER_TOO_SMALL` | 2 | output buffer smaller than the result |
+| `RATTLEKIT_OK` | 0 | success |
+| `RATTLEKIT_ERR` | 1 | failure |
+| `RATTLEKIT_BUFFER_TOO_SMALL` | 2 | output buffer smaller than the result |
 
 ## Host struct
 
 Filled in by the host and valid for the lifetime of the app:
 
 ```c
-typedef struct rattler_host {
+typedef struct rattlekit_host {
   void *user;
   int (*emit)(void *user, const char *event, size_t event_len,
               const uint8_t *payload, size_t payload_len);
   uint32_t (*abi_version)(void *user);
-} rattler_host;
+} rattlekit_host;
 ```
 
 - `user`: opaque pointer given back to each callback.
@@ -38,34 +38,34 @@ typedef struct rattler_host {
 ## Backend functions
 
 ```c
-int  rattler_app_init(const rattler_host *host);
-void rattler_app_shutdown(void);
-int  rattler_dispatch(const char *command, size_t command_len,
+int  rattlekit_app_init(const rattlekit_host *host);
+void rattlekit_app_shutdown(void);
+int  rattlekit_dispatch(const char *command, size_t command_len,
                       const uint8_t *payload, size_t payload_len,
                       uint8_t *out, size_t out_cap, size_t *out_len);
 ```
 
-The host calls `rattler_app_init` once, `rattler_dispatch` for every command, and `rattler_app_shutdown` at exit.
+The host calls `rattlekit_app_init` once, `rattlekit_dispatch` for every command, and `rattlekit_app_shutdown` at exit.
 
 ## Building the backend
 
 Rattle's toolchain is Bazel-driven, and the backend is a **library** with no `main`, so it is built as exports joined into the host image, not as a binary:
 
-- `rattle_exports`: exports the `#[no_mangle] extern "C"` functions (`rattler_app_init`, `rattler_dispatch`, ...) from the Rattle sources.
+- `rattle_exports`: exports the `#[no_mangle] extern "C"` functions (`rattlekit_app_init`, `rattlekit_dispatch`, ...) from the Rattle sources.
 - `rattle_join`: links those objects into the host executable or shared object.
 
-The Rattle side writes the C contract by hand with `extern "C"` declarations (as `backend/src/main.rt` does) and mirrors `rattler_host` as a `#[repr(C)]` struct. Rattle's `extern "Rust"` path is an alternative for calling Rust items directly, with `rattle shims` generating type-checked Rust shims.
+The Rattle side writes the C contract by hand with `extern "C"` declarations (as `backend/src/main.rt` does) and mirrors `rattlekit_host` as a `#[repr(C)]` struct. Rattle's `extern "Rust"` path is an alternative for calling Rust items directly, with `rattle shims` generating type-checked Rust shims.
 
 Rattle currently targets x86-64 Linux only, which is why `abi.rs` compiles the real symbols only on `target_os = "linux"`.
 
 ## Two-phase buffer protocol
 
-`rattler_dispatch` writes its JSON result through a caller-provided buffer:
+`rattlekit_dispatch` writes its JSON result through a caller-provided buffer:
 
-1. **Size.** Call with `out == NULL`. The backend sets `*out_len` to the result size in bytes and returns `RATTLER_OK`.
-2. **Fill.** Allocate `out_cap >= *out_len` and call again with the same input. The backend writes the result, sets `*out_len`, and returns `RATTLER_OK`.
+1. **Size.** Call with `out == NULL`. The backend sets `*out_len` to the result size in bytes and returns `RATTLEKIT_OK`.
+2. **Fill.** Allocate `out_cap >= *out_len` and call again with the same input. The backend writes the result, sets `*out_len`, and returns `RATTLEKIT_OK`.
 
-If `out_cap` is smaller than the result, the backend returns `RATTLER_BUFFER_TOO_SMALL` and `*out_len` holds the required size. Any other failure returns `RATTLER_ERR`.
+If `out_cap` is smaller than the result, the backend returns `RATTLEKIT_BUFFER_TOO_SMALL` and `*out_len` holds the required size. Any other failure returns `RATTLEKIT_ERR`.
 
 `command` and `payload` are byte slices with explicit lengths; neither is NUL-terminated.
 
@@ -82,7 +82,7 @@ A future ABI version may add a size-only flag so the backend can size without ru
 
 ## Threading
 
-- `rattler_app_init` is called once and `rattler_app_shutdown` at exit; the header fixes no other ordering.
+- `rattlekit_app_init` is called once and `rattlekit_app_shutdown` at exit; the header fixes no other ordering.
 - `emit` is documented as thread-safe: the backend may call it from any thread it runs work on.
 - The header does not specify dispatch concurrency, so the backend must tolerate the calls the host makes; the host is the only caller.
 
@@ -90,27 +90,27 @@ A future ABI version may add a size-only flag so the backend can size without ru
 
 - **Input buffers are host-owned.** `command` and `payload` are valid only for the duration of the call. The backend must copy anything it needs to keep.
 - **Output is backend-owned until the call returns.** The backend writes into `out`; the host owns `out`. The host must copy the result out before returning from its own handling of the call.
-- **No allocation crosses the boundary.** Neither side frees memory allocated by the other. `rattler_host` stays valid for the app's lifetime, and `user` is owned by the host.
+- **No allocation crosses the boundary.** Neither side frees memory allocated by the other. `rattlekit_host` stays valid for the app's lifetime, and `user` is owned by the host.
 
 ## Example
 
 ```c
 static int host_emit(void *user, const char *event, size_t event_len,
                      const uint8_t *payload, size_t payload_len) { /* queue */ return 0; }
-static uint32_t host_abi_version(void *user) { return RATTLER_ABI_VERSION; }
+static uint32_t host_abi_version(void *user) { return RATTLEKIT_ABI_VERSION; }
 
 int main(void) {
-  rattler_host host = { .user = NULL, .emit = host_emit, .abi_version = host_abi_version };
-  if (rattler_app_init(&host) != RATTLER_OK) return 1;
+  rattlekit_host host = { .user = NULL, .emit = host_emit, .abi_version = host_abi_version };
+  if (rattlekit_app_init(&host) != RATTLEKIT_OK) return 1;
 
   size_t len = 0;
-  rattler_dispatch("greet", 5, (const uint8_t *)"{}", 2, NULL, 0, &len);
+  rattlekit_dispatch("greet", 5, (const uint8_t *)"{}", 2, NULL, 0, &len);
   uint8_t *out = malloc(len);
-  rattler_dispatch("greet", 5, (const uint8_t *)"{}", 2, out, len, &len);
+  rattlekit_dispatch("greet", 5, (const uint8_t *)"{}", 2, out, len, &len);
 
   fprintf(stdout, "%.*s\n", (int)len, out);
   free(out);
-  rattler_app_shutdown();
+  rattlekit_app_shutdown();
   return 0;
 }
 ```
