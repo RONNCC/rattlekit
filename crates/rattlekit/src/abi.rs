@@ -66,6 +66,11 @@ extern "C" {
 #[cfg(all(target_os = "linux", feature = "backend"))]
 static INIT: OnceLock<c_int> = OnceLock::new();
 
+/// Set by the first [`Backend::shutdown`]: `Backend` is `Copy`, so shutdown
+/// is once per process, and no dispatch may reach the library after it.
+#[cfg(all(target_os = "linux", feature = "backend"))]
+static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Host `emit` callback: copies the event and payload, then forwards to the sink.
 ///
 /// # Safety
@@ -169,6 +174,9 @@ impl Backend {
             if self.init_code != RATTLEKIT_OK {
                 return Err(AbiError::Backend(self.init_code));
             }
+            if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(AbiError::Unsupported);
+            }
             dispatch_two_phase(|out, out_len| {
                 // SAFETY: `command` and `payload` are borrowed for the whole call,
                 // `out` is a live mutable slice of `out.len()` bytes, and `out_len`
@@ -198,12 +206,15 @@ impl Backend {
         }
     }
 
-    /// Shuts the backend down. Call once at exit.
+    /// Shuts the backend down. Call once at exit; later calls (from any
+    /// `Backend` copy) are no-ops.
     pub fn shutdown(&self) {
         #[cfg(all(target_os = "linux", feature = "backend"))]
-        if self.init_code == RATTLEKIT_OK {
-            // SAFETY: runs after a successful init and is the single shutdown call
-            // the backend contract expects at exit.
+        if self.init_code == RATTLEKIT_OK
+            && !SHUTDOWN.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            // SAFETY: runs after a successful init, and the swap makes this the
+            // single shutdown call the backend contract expects at exit.
             unsafe { rattlekit_app_shutdown() }
         }
     }

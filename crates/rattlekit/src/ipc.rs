@@ -177,7 +177,8 @@ fn raw_id(raw: &str) -> Option<u32> {
             _ => return None,
         }
         let key_end = skip_string(bytes, i)?;
-        let is_id = &raw[i + 1..key_end - 1] == "id";
+        // serde decodes escapes, so `"\u0069d"` is the id field too.
+        let is_id = decode_key(&raw[i + 1..key_end - 1]).is_some_and(|key| key == "id");
         i = skip_ws(bytes, key_end);
         if bytes.get(i) != Some(&b':') {
             return None;
@@ -217,6 +218,15 @@ fn skip_string(bytes: &[u8], mut i: usize) -> Option<usize> {
             _ => i += 1,
         }
     }
+}
+
+/// The string body `raw` (between its quotes) with JSON escapes decoded, as
+/// serde would see it. `None` for an invalid escape or a lone surrogate.
+fn decode_key(raw: &str) -> Option<String> {
+    if !raw.contains('\\') {
+        return Some(raw.to_string());
+    }
+    serde_json::from_str::<String>(&format!("\"{raw}\"")).ok()
 }
 
 /// Index of the delimiter ending the JSON value at `i` (a `,` or the closing
@@ -370,6 +380,11 @@ pub struct WorkerPool {
     deliver: Arc<Deliver>,
     /// Commands submitted but not finished yet, read by the exit path.
     running: Arc<AtomicUsize>,
+    /// Shared with every `SubmitHandle`: `stop` takes the lock before
+    /// queueing the `Stop`s, so a clone that is mid-`try_send` either
+    /// enqueues before them (and is drained) or is refused. A job queued
+    /// behind a `Stop` would be dropped without a reply when workers exit.
+    gate: Gate,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -390,6 +405,7 @@ impl WorkerPool {
         let (sender, receiver) = mpsc::sync_channel::<Command>(QUEUE_CAPACITY);
         let receiver = Arc::new(Mutex::new(receiver));
         let running = Arc::new(AtomicUsize::new(0));
+        let gate = Gate(Arc::new(Mutex::new(Stopping { stopping: false })));
         let workers = (0..size.max(1))
             .map(|_| {
                 let receiver = Arc::clone(&receiver);
@@ -429,6 +445,7 @@ impl WorkerPool {
             workers,
             deliver: Arc::new(deliver),
             running,
+            gate,
         }
     }
 
@@ -442,7 +459,13 @@ impl WorkerPool {
     /// is full (see [`QUEUE_CAPACITY`]); a full-queue drop is logged.
     pub fn submit(&self, job: impl FnOnce() + Send + 'static) -> bool {
         match &self.sender {
-            Some(sender) => enqueue(sender, Command::Run(Box::new(job)), None, &self.running),
+            Some(sender) => enqueue(
+                sender,
+                Command::Run(Box::new(job)),
+                None,
+                &self.running,
+                &self.gate,
+            ),
             None => false,
         }
     }
@@ -469,6 +492,7 @@ impl WorkerPool {
             })),
             id,
             &self.running,
+            &self.gate,
         )
     }
 
@@ -480,6 +504,7 @@ impl WorkerPool {
             sender: self.sender.clone()?,
             deliver: Arc::clone(&self.deliver),
             running: Arc::clone(&self.running),
+            gate: self.gate.clone(),
         })
     }
 
@@ -505,6 +530,12 @@ impl WorkerPool {
     }
 
     fn stop(&mut self) {
+        // Refuse new enqueues before the Stops, so nothing lands behind one.
+        self.gate
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stopping = true;
         if let Some(sender) = self.sender.take() {
             // One Stop per worker. Workers no longer wait for every sender to
             // drop: SubmitHandle clones live on in webview callbacks, so
@@ -581,6 +612,15 @@ impl Drop for PanicReply<'_> {
     }
 }
 
+/// Serializes enqueues against [`WorkerPool::stop`]: `stopping` is set under
+/// the lock, so no command can be sent after it.
+#[derive(Clone)]
+struct Gate(Arc<Mutex<Stopping>>);
+
+struct Stopping {
+    stopping: bool,
+}
+
 /// A `'static` handle that queues raw IPC messages on a pool's workers.
 #[derive(Clone)]
 pub struct SubmitHandle {
@@ -588,6 +628,8 @@ pub struct SubmitHandle {
     deliver: Arc<Deliver>,
     /// Shared in-flight count, so the handle's jobs are drained too.
     running: Arc<AtomicUsize>,
+    /// Shared with the pool: `dispatch` returns `false` once it stops.
+    gate: Gate,
 }
 
 impl SubmitHandle {
@@ -611,6 +653,7 @@ impl SubmitHandle {
             })),
             id,
             &self.running,
+            &self.gate,
         )
     }
 }
@@ -626,9 +669,20 @@ fn enqueue(
     command: Command,
     id: Option<u32>,
     running: &AtomicUsize,
+    gate: &Gate,
 ) -> bool {
+    // Held across the check and the send: `stop` takes it before queueing the
+    // Stops, so a command is either sent before them (and drained) or
+    // refused, never left behind a Stop.
+    let locked = gate
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if locked.stopping {
+        return false;
+    }
     running.fetch_add(1, AtomicOrdering::SeqCst);
-    match sender.try_send(command) {
+    let sent = match sender.try_send(command) {
         Ok(()) => true,
         Err(mpsc::TrySendError::Full(_)) => {
             match id {
@@ -642,7 +696,9 @@ fn enqueue(
             running.fetch_sub(1, AtomicOrdering::SeqCst);
             false
         }
-    }
+    };
+    drop(locked);
+    sent
 }
 
 #[cfg(test)]
@@ -1123,7 +1179,10 @@ mod tests {
         // Arrays and escaped strings before it are skipped correctly.
         assert_eq!(raw_id(r#"{"a":["x",{"id":1}] ,"b":"}","id":4}"#), Some(4));
         assert_eq!(raw_id(r#"{"payload":{"id":1},"id":"2"}"#), None);
+        assert_eq!(raw_id(r#"{"id":5,"payload":null}"#), Some(5));
         assert_eq!(raw_id(r#"{"id":4294967296}"#), None);
+        // serde decodes key escapes, so this is the id field too.
+        assert_eq!(raw_id(r#"{"\u0069d":5,"payload":null}"#), Some(5));
         assert_eq!(raw_id("not json"), None);
     }
 
