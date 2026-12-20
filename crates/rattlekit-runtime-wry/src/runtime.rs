@@ -471,7 +471,7 @@ impl Runtime for WryRuntime {
     ) -> Result<(), RuntimeError> {
         let _ = MAIN_THREAD.set(std::thread::current().id());
         let WryRuntime {
-            mut event_loop,
+            event_loop,
             shared,
             handle,
             webviews,
@@ -490,68 +490,87 @@ impl Runtime for WryRuntime {
         });
         let proxy = shared.proxy.clone();
 
-        callback(&handle)?;
-        MAIN.with(|main| drain_pending(&shared, &proxy, &event_loop, &mut main.borrow_mut()))?;
-        if MAIN.with(|main| main.borrow().windows.is_empty()) {
-            // Nothing to show: running the loop would idle forever.
-            return Err(RuntimeError::Window("no window was created".into()));
-        }
-        let (mut exit_work, mut on_exit) = MAIN.with(|main| {
-            let mut state = main.borrow_mut();
-            (state.exit_work.take(), state.on_exit.take())
-        });
-
-        // `run_return`, not `run`: tao's `run` exits the process from the loop
-        // and never returns, so the drain and the app's exit hook below could
-        // never run. The callback still gets every event; the loop ends on
-        // `ControlFlow::Exit`. Window and webview failures after the callback
-        // post `Exit` through the proxy.
-        event_loop.run_return(move |event, target, control_flow| {
-            // Every source of an exit request funnels into `exit`, applied
-            // once at the end of the event: closing the last window must end
-            // the loop.
-            let mut exit = MAIN
-                .with(|main| drain_pending(&shared, &proxy, target, &mut main.borrow_mut()))
-                .inspect_err(|error| eprintln!("rattlekit: {error}"))
-                .is_err();
-            match event {
-                Event::NewEvents(_) => *control_flow = ControlFlow::Wait,
-                Event::UserEvent(RuntimeEvent::Wake) => {}
-                Event::UserEvent(RuntimeEvent::Exit) => *control_flow = ControlFlow::Exit,
-                Event::UserEvent(RuntimeEvent::Command(command)) => {
-                    exit |= apply_command(command, target)
-                }
-                Event::WindowEvent {
-                    event: WindowEvent::CloseRequested,
-                    window_id,
-                    ..
-                } => {
-                    let remaining = MAIN.with(|main| {
-                        let mut state = main.borrow_mut();
-                        let closed = state
-                            .windows
-                            .iter()
-                            .find(|(_, entry)| entry.window.id() == window_id)
-                            .map(|(_, entry)| entry.label.clone());
-                        state
-                            .windows
-                            .retain(|_, entry| entry.window.id() != window_id);
-                        if let Some(label) = closed {
-                            forget_window(&state, &label);
-                        }
-                        state.windows.len()
-                    });
-                    exit |= exits_after_close(remaining);
-                }
-                _ => {}
-            }
-            if exit {
-                *control_flow = ControlFlow::Exit;
-            }
-        });
-        let _ = finish_exit(&mut exit_work, EXIT_DRAIN_TIMEOUT, &mut on_exit);
-        Ok(())
+        // Every return path below leaves the thread-local empty: a later
+        // `run` in this process must not see this run's windows.
+        let result = run_loop(event_loop, &shared, &proxy, &handle, callback);
+        MAIN.with(|main| *main.borrow_mut() = MainState::default());
+        result
     }
+}
+
+/// The body of [`WryRuntime::run`] after the state is installed.
+fn run_loop(
+    mut event_loop: EventLoop<RuntimeEvent>,
+    shared: &Arc<Shared>,
+    proxy: &EventLoopProxy<RuntimeEvent>,
+    handle: &RuntimeHandle,
+    callback: impl FnOnce(&RuntimeHandle) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    callback(handle)?;
+    MAIN.with(|main| drain_pending(shared, proxy, &event_loop, &mut main.borrow_mut()))?;
+    if MAIN.with(|main| main.borrow().windows.is_empty()) {
+        // Nothing to show: running the loop would idle forever.
+        return Err(RuntimeError::Window("no window was created".into()));
+    }
+    let (mut exit_work, mut on_exit) = MAIN.with(|main| {
+        let mut state = main.borrow_mut();
+        (state.exit_work.take(), state.on_exit.take())
+    });
+
+    // `run_return`, not `run`: tao's `run` exits the process from the loop
+    // and never returns, so the drain and the app's exit hook below could
+    // never run. The callback still gets every event; the loop ends on
+    // `ControlFlow::Exit`. Window and webview failures after the callback
+    // post `Exit` through the proxy.
+    event_loop.run_return(move |event, target, control_flow| {
+        // Every source of an exit request funnels into `exit`, applied
+        // once at the end of the event: closing the last window must end
+        // the loop.
+        let mut exit = MAIN
+            .with(|main| drain_pending(shared, proxy, target, &mut main.borrow_mut()))
+            .inspect_err(|error| eprintln!("rattlekit: {error}"))
+            .is_err();
+        match event {
+            Event::NewEvents(_) => *control_flow = ControlFlow::Wait,
+            Event::UserEvent(RuntimeEvent::Wake) => {}
+            Event::UserEvent(RuntimeEvent::Exit) => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(RuntimeEvent::Command(command)) => {
+                exit |= apply_command(command, target)
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                window_id,
+                ..
+            } => {
+                let remaining = MAIN.with(|main| {
+                    let mut state = main.borrow_mut();
+                    let closed = state
+                        .windows
+                        .iter()
+                        .find(|(_, entry)| entry.window.id() == window_id)
+                        .map(|(_, entry)| entry.label.clone());
+                    state
+                        .windows
+                        .retain(|_, entry| entry.window.id() != window_id);
+                    if let Some(label) = closed {
+                        forget_window(&state, &label);
+                    }
+                    state.windows.len()
+                });
+                exit |= exits_after_close(remaining);
+            }
+            _ => {}
+        }
+        if exit {
+            *control_flow = ControlFlow::Exit;
+        }
+    });
+    // The loop has returned, so drop it first: its event channel holds
+    // commands (and their reply senders) that will never run, and a
+    // worker blocked waiting on one must get `Closed` at the drain.
+    drop(event_loop);
+    let _ = finish_exit(&mut exit_work, EXIT_DRAIN_TIMEOUT, &mut on_exit);
+    Ok(())
 }
 
 /// Whether closing a window should end the event loop.

@@ -375,7 +375,17 @@ pub trait Runtime: Sized {
 pub fn origin_of(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    // WHATWG parsers treat `\` as `/` for special schemes, so
+    // `http://evil.com\@localhost/` has host `evil.com`, not `localhost`.
+    let special = matches!(
+        scheme.as_str(),
+        "http" | "https" | "ws" | "wss" | "ftp" | "file"
+    );
+    let authority = if special {
+        rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest)
+    } else {
+        rest.split(['/', '?', '#']).next().unwrap_or(rest)
+    };
     let authority = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
@@ -422,6 +432,20 @@ mod tests {
         );
         assert_eq!(origin_of("nonsense"), None);
         assert_eq!(origin_of("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn origin_ends_the_authority_at_a_backslash_for_special_schemes() {
+        // Browsers resolve these to host evil.com.
+        assert_eq!(
+            origin_of("http://evil.com\\@localhost:5173/").as_deref(),
+            Some("http://evil.com")
+        );
+        // Not special: the backslash is an ordinary host character.
+        assert_eq!(
+            origin_of("rattlekit://evil.com\\@localhost/").as_deref(),
+            Some("rattlekit://localhost")
+        );
     }
 
     #[test]
