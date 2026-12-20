@@ -74,17 +74,24 @@ fn default_name(dir: &Path) -> Result<String, String> {
 }
 
 /// Reject a name that is unsafe in any template: it becomes a JSON string
-/// value, a Cargo package name and an HTML title.
+/// value, a Cargo package name (`{{name}}-host`) and an HTML title.
 fn validate_name(name: &str) -> Result<(), String> {
-    let bad = name
-        .chars()
-        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')));
-    match bad {
-        Some(c) => Err(format!(
-            "invalid app name {name:?}: {c:?} is not allowed\n  use letters, digits, '-', '_' or '.'"
-        )),
-        None if name.is_empty() => Err("app name must not be empty".into()),
-        None => Ok(()),
+    let mut chars = name.chars();
+    let valid = match chars.next() {
+        Some(first) => {
+            (first.is_ascii_alphabetic() || first == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        }
+        None => false,
+    };
+    if valid {
+        Ok(())
+    } else if name.is_empty() {
+        Err("app name must not be empty".into())
+    } else {
+        Err(format!(
+            "invalid app name {name:?}: must start with a letter or '_' and use only letters, digits, '-' or '_'\n  it becomes the Cargo package name `{name}-host`"
+        ))
     }
 }
 

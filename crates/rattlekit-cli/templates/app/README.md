@@ -11,7 +11,7 @@ A desktop app built with [RattleKit](https://github.com/RONNCC/rattlekit) and
 ├── capabilities/       what the webview may call
 ├── ui/                 HTML/CSS/JS frontend
 ├── backend/            Rattle backend (command handlers, C ABI exports)
-└── host/               Rust binary that links the backend and opens the window
+└── host/               Rust binary that opens the window and runs the commands
 ```
 
 ## Develop

@@ -102,7 +102,8 @@ pub fn run() -> Result<(), String> {
             Some(version) => println!("✔ {tool} {version}"),
             None => {
                 println!("✘ {tool} MISSING");
-                if tool == "cargo" {
+                // `rattle` and `bazel` are optional; the Rust tools are not.
+                if tool == "cargo" || tool == "rustc" {
                     problems += 1;
                 }
             }
@@ -112,13 +113,23 @@ pub fn run() -> Result<(), String> {
     match find_config(&std::env::current_dir().map_err(|e| e.to_string())?) {
         Some(path) => {
             println!("config: {}", path.display());
-            if let Ok(config) = Config::from_path(&path) {
-                match frontend_dir(&path, &config) {
-                    Some(frontend) => {
-                        let mark = if frontend.is_dir() { "✔" } else { "✘" };
-                        println!("{mark} frontendDist: {}", frontend.display());
+            match Config::from_path(&path) {
+                Ok(config) => match frontend_dir(&path, &config) {
+                    Some(frontend) if frontend.is_dir() => {
+                        println!("✔ frontendDist: {}", frontend.display());
                     }
-                    None => println!("✘ frontendDist: not set in rattlekit.json"),
+                    Some(frontend) => {
+                        println!("✘ frontendDist: {} not found", frontend.display());
+                        problems += 1;
+                    }
+                    None => {
+                        println!("✘ frontendDist: not set in rattlekit.json");
+                        problems += 1;
+                    }
+                },
+                Err(error) => {
+                    println!("✘ config: {error}");
+                    problems += 1;
                 }
             }
         }

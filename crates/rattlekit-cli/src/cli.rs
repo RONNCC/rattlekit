@@ -8,10 +8,6 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "rattlekit", version, about)]
 pub struct Cli {
-    /// Increase logging verbosity (repeatable).
-    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
-    pub verbose: u8,
-
     #[command(subcommand)]
     pub command: Command,
 }

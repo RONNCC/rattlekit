@@ -4,9 +4,8 @@ pub mod build;
 
 use std::path::{Path, PathBuf};
 
-/// Build-script entry point: locate and validate `rattlekit.json`, emit
-/// `cargo:rerun-if-changed` for the config, `capabilities/` and `ui/` dirs,
-/// and expose `identifier` / product name to the app via `cargo:` metadata.
+/// Build-script entry point: locate and validate `rattlekit.json` and emit
+/// `cargo:rerun-if-changed` for the config, `capabilities/` and `ui/` dirs.
 pub fn build() {
     let config_path = config_path();
 
@@ -38,9 +37,6 @@ pub fn build() {
             println!("cargo:rerun-if-changed={}", ui.display());
         }
     }
-
-    println!("cargo:identifier={}", config.identifier);
-    println!("cargo:product-name={}", config.product_name);
 }
 
 /// `RATTLEKIT_CONFIG` if set, else `rattlekit.json` in `CARGO_MANIFEST_DIR`.

@@ -80,7 +80,11 @@ pub fn run(dev_url: Option<String>) -> Result<(), String> {
 
     run_hook(&config.build.before_dev_command, "beforeDevCommand")?;
 
-    let url = dev_url.or_else(|| config.build.dev_url.clone());
+    // An empty dev url is unset: the runtime falls back to the embedded
+    // assets, so the frontend check below still applies.
+    let url = dev_url
+        .filter(|url| !url.is_empty())
+        .or_else(|| config.build.dev_url.clone().filter(|url| !url.is_empty()));
     if url.is_none() {
         let frontend = frontend_dir(&config_path, &config).ok_or_else(|| {
             "`build.frontendDist` is not set in rattlekit.json\n  set it to your frontend directory, or pass --dev-url".to_string()

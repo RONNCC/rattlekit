@@ -179,9 +179,10 @@ pub struct WebviewAttributes {
     pub ipc_handler: Option<Box<dyn Fn(IpcMessage) + Send + Sync>>,
     /// Custom protocols served to the webview.
     pub custom_protocols: Vec<CustomProtocol>,
-    /// Extra origins (`scheme://host:port`) the webview may navigate to and
-    /// send IPC from, beyond the custom protocols. The dev server sets it
-    /// in development; production leaves it empty.
+    /// Extra origins (`scheme://host:port`) the webview may navigate to,
+    /// beyond the custom protocols. The dev server sets it in
+    /// development; production leaves it empty. IPC trust is the app's
+    /// (`rattlekit::app`), which checks its own origins and the dev origin.
     pub allowed_origins: Vec<String>,
 }
 
@@ -369,9 +370,12 @@ pub trait Runtime: Sized {
 /// The origin of an absolute `url`: its scheme (lowercased) and authority,
 /// with userinfo stripped and default ports dropped.
 ///
-/// The authority is cut at the first `/`, `?` or `#`; everything up to the
-/// last `@` in it is userinfo; `:80` is dropped for http and `:443` for
-/// https. Returns `None` when `url` has no `scheme://authority` part.
+/// The authority is cut at the first `/`, `?` or `#` (and at `\` too for
+/// special schemes: `http`, `https`, `ws`, `wss`, `ftp`, `file`, since
+/// browsers treat a backslash as a slash there); everything up to the last
+/// `@` in it is userinfo; `:80` is dropped for http and `:443` for https.
+/// Returns `None` when `url` has no `scheme://authority` part, or the
+/// authority has no host.
 pub fn origin_of(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
@@ -389,14 +393,16 @@ pub fn origin_of(url: &str) -> Option<String> {
     let authority = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    if authority.is_empty() {
-        return None;
-    }
     let authority = match scheme.as_str() {
         "http" => authority.strip_suffix(":80").unwrap_or(authority),
         "https" => authority.strip_suffix(":443").unwrap_or(authority),
         _ => authority,
     };
+    // Checked after the port strip: `http://:80/` has an empty host, and
+    // `http://` is not an origin.
+    if authority.is_empty() {
+        return None;
+    }
     Some(format!("{scheme}://{authority}"))
 }
 
@@ -432,6 +438,13 @@ mod tests {
         );
         assert_eq!(origin_of("nonsense"), None);
         assert_eq!(origin_of("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn origin_without_a_host_is_none_even_with_a_default_port() {
+        assert_eq!(origin_of("http://:80/"), None);
+        assert_eq!(origin_of("https://:443/"), None);
+        assert_eq!(origin_of("http://"), None);
     }
 
     #[test]

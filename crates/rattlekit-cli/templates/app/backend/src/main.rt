@@ -1,10 +1,45 @@
 //! App backend. Exports the C ABI entry points (abi/rattlekit.h) and
 //! dispatches IPC commands from the host.
 
+type RawPtr = *mut u8;
+
+type EmitFn = extern "C" fn(
+    user: RawPtr,
+    event: *const u8,
+    event_len: usize,
+    payload: *const u8,
+    payload_len: usize,
+) -> i32;
+
+type AbiVersionFn = extern "C" fn(user: RawPtr) -> u32;
+
+// Mirrors `rattlekit_host` in abi/rattlekit.h.
+#[repr(C)]
+pub struct RattleKitHost {
+    pub user: RawPtr,
+    pub emit: Option<EmitFn>,
+    pub abi_version: Option<AbiVersionFn>,
+}
+
+const ABI_VERSION: u32 = 1;
+
 #[unsafe(no_mangle)]
-pub extern "C" fn rattlekit_app_init(host: *const u8) -> i32 {
-    // The host struct lives for the whole app; nothing to copy.
-    let _ = host;
+pub extern "C" fn rattlekit_app_init(host: *const RattleKitHost) -> i32 {
+    // The host struct lives for the whole app; nothing to copy. Its
+    // abi_version callback must match what this backend was built against
+    // (docs/ABI.md), so refuse a mismatch instead of running anyway.
+    if host.is_null() {
+        return 1;
+    }
+    unsafe {
+        let version = match (*host).abi_version {
+            Some(abi_version) => abi_version((*host).user),
+            None => 0,
+        };
+        if version != ABI_VERSION {
+            return 1;
+        }
+    }
     0
 }
 
@@ -25,7 +60,10 @@ pub extern "C" fn rattlekit_dispatch(
     if matches(command, command_len, b"greet") {
         reply(b"{\"message\":\"hello from Rattle\"}", out, out_cap, out_len)
     } else {
-        reply(b"{\"error\":\"unknown command\"}", out, out_cap, out_len)
+        // The body is an error, so the code must be too: 0 with an error
+        // body reads as success to the host's two-phase protocol.
+        let _ = reply(b"{\"error\":\"unknown command\"}", out, out_cap, out_len);
+        1
     }
 }
 

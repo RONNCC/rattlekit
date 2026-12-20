@@ -25,7 +25,7 @@ Dependency direction, top depends on bottom:
 | `rattlekit-runtime-wry` | The tao/wry implementation: `WryRuntime` implements `Runtime`, and `WryRuntimeHandle` adds wry-specific operations. `WryRuntime::new().run(|handle: &RuntimeHandle| { ... })` builds windows in the callback. |
 | `rattlekit` | App runtime: `Builder` (invoke_handler, assets), `App`, `Manager` (state), `ipc`, `acl`, `event`, `abi`, `assets`, `error` |
 | `rattlekit-macros` | `generate_context!` (reads config at compile time via `RATTLEKIT_CONFIG` or `rattlekit.json` in `CARGO_MANIFEST_DIR`, embeds assets and referenced capability files) and `generate_handler!` (dispatch closure over a command name) |
-| `rattlekit-build` | `build()` for build.rs: `cargo:rerun-if-changed` for config, capabilities and the ui dir, and `cargo:identifier` / `cargo:product-name` metadata |
+| `rattlekit-build` | `build()` for build.rs: `cargo:rerun-if-changed` for config, capabilities and the ui dir |
 | `rattlekit-cli` | `rattlekit init [path]`, `dev`, `build`, `doctor`; shells out to `cargo` and `rattle` |
 
 ## Request lifecycle
