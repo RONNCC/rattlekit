@@ -146,7 +146,7 @@ fn wrong_shape_payload_is_an_invalid_payload() {
 fn missing_field_is_an_invalid_payload() {
     let response = call(r#"{"id":4,"command":"add","payload":{"a":1}}"#);
     assert!(response.starts_with(
-        r##"window.__RATTLEKIT__.resolve(4, false, JSON.parse("{\"error\":\"invalid payload: "##
+        r##"window.__RATTLEKIT__.resolve(4, false, JSON.parse("{\"code\":\"invalid_payload\",\"error\":\"invalid payload: "##
     ));
     assert!(response.contains("missing field `b`"), "{response}");
 }

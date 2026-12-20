@@ -74,8 +74,9 @@ impl Builder {
     /// Overrides where capability files referenced by the config are read
     /// from. An explicit override wins over embedded capabilities; without
     /// one the capabilities embedded by `generate_context!` are used, falling
-    /// back to `<rattlekit.json dir>/capabilities` (the convention `rattlekit
-    /// init`, the examples and the docs use) when none are embedded.
+    /// back to `<rattlekit.json dir>/capabilities` in debug builds only (the
+    /// convention `rattlekit init`, the examples and the docs use). A release
+    /// build with nothing embedded is an error.
     pub fn capabilities_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.capabilities_dir = Some(dir.into());
         self
@@ -160,10 +161,20 @@ impl Builder {
             None if !context.capabilities().is_empty() => {
                 Acl::from_embedded(context.capabilities(), context.config())?
             }
-            None => Acl::from_config(
+            // Dev-only: a release build must carry its capabilities
+            // embedded, or the env/cwd would decide what is allowed.
+            None if cfg!(debug_assertions) => Acl::from_config(
                 context.config(),
                 &default_capabilities_dir(context.config_path()),
             )?,
+            None => {
+                return Err(Error::InvalidConfig(
+                    "no capabilities embedded and no capabilities_dir set: \
+                     generate_context! embeds referenced capabilities, so add them to \
+                     app.security.capabilities, or set Builder::capabilities_dir"
+                        .into(),
+                ))
+            }
         };
         let app = App::new(
             context,

@@ -53,7 +53,8 @@ impl Invoke {
 pub type InvokeResponse = Result<Value, InvokeError>;
 
 /// Why a command failed. Serialized to the frontend as
-/// `{"error": "<message>"}`, plus `code` and `data` for [`InvokeError::App`].
+/// `{"error": "<message>", "code": "<stable code>"}`, plus `data` for
+/// [`InvokeError::App`].
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum InvokeError {
     #[error("command not found")]
@@ -85,7 +86,18 @@ impl InvokeError {
                 message,
                 data,
             } => serde_json::json!({ "error": message, "code": code, "data": data }),
-            other => serde_json::json!({ "error": other.to_string() }),
+            other => serde_json::json!({ "error": other.to_string(), "code": other.code() }),
+        }
+    }
+
+    /// The stable `code` the frontend sees, the same for every failure.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::CommandNotFound => "command_not_found",
+            Self::Denied => "command_not_allowed",
+            Self::Backend => "backend_error",
+            Self::InvalidPayload(_) => "invalid_payload",
+            Self::App { code, .. } => code,
         }
     }
 }
@@ -141,14 +153,27 @@ pub fn format_response(id: u32, response: &InvokeResponse) -> String {
 
 /// `text` as a quoted JS string literal, safe to splice into a script.
 ///
-/// `serde_json` escapes quotes, backslashes, newlines and control characters.
-/// U+2028 and U+2029 are valid in JSON strings but end a line in older JS, so
-/// they are escaped here too.
+/// One pass: quotes, backslashes and control characters are escaped as JSON
+/// requires, and U+2028/U+2029 too (valid in JSON strings, but they end a
+/// line in older JS).
 pub(crate) fn js_str(text: &str) -> String {
-    Value::String(text.to_owned())
-        .to_string()
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The `id` of a raw message that is not a valid [`Invoke`], so its promise can
@@ -485,12 +510,14 @@ impl WorkerPool {
         let Some(sender) = &self.sender else {
             return false;
         };
+        let reply = Arc::clone(&self.deliver);
+        let reply_window = window.clone();
         enqueue(
             sender,
             Command::Run(Box::new(move || {
                 dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
             })),
-            id,
+            Some((id, &reply_window, &reply)),
             &self.running,
             &self.gate,
         )
@@ -646,12 +673,14 @@ impl SubmitHandle {
         }
         let deliver = Arc::clone(&self.deliver);
         let id = raw_id(&raw);
+        let reply = Arc::clone(&self.deliver);
+        let reply_window = window.clone();
         enqueue(
             &self.sender,
             Command::Run(Box::new(move || {
                 dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
             })),
-            id,
+            Some((id, &reply_window, &reply)),
             &self.running,
             &self.gate,
         )
@@ -659,15 +688,15 @@ impl SubmitHandle {
 }
 
 /// Queues `command` without blocking, for the UI thread. Returns `false` when
-/// the pool is gone or the queue is full; a full-queue drop is logged with the
-/// command id when it has one.
+/// the pool is gone or the queue is full; a full-queue drop of an IPC message
+/// is logged and answered with a `busy` error, so its promise settles.
 ///
 /// A queued command counts as running from here until its worker finishes it,
 /// which is what the exit path waits on.
 fn enqueue(
     sender: &mpsc::SyncSender<Command>,
     command: Command,
-    id: Option<u32>,
+    reply: Option<(Option<u32>, &str, &Arc<Deliver>)>,
     running: &AtomicUsize,
     gate: &Gate,
 ) -> bool {
@@ -685,9 +714,18 @@ fn enqueue(
     let sent = match sender.try_send(command) {
         Ok(()) => true,
         Err(mpsc::TrySendError::Full(_)) => {
-            match id {
-                Some(id) => eprintln!("rattlekit: worker queue full, dropping command {id}"),
-                None => eprintln!("rattlekit: worker queue full, dropping command"),
+            if let Some((id, window, deliver)) = reply {
+                eprintln!("rattlekit: worker queue full, answering busy for command {id:?}");
+                if let Some(id) = id {
+                    let response = Err(InvokeError::App {
+                        code: "busy".into(),
+                        message: "worker queue is full, try again".into(),
+                        data: Value::Null,
+                    });
+                    deliver(window.to_string(), format_response(id, &response));
+                }
+            } else {
+                eprintln!("rattlekit: worker queue full, dropping command");
             }
             running.fetch_sub(1, AtomicOrdering::SeqCst);
             false
@@ -802,7 +840,7 @@ mod tests {
         );
         assert_eq!(
             format_response(7, &Err(InvokeError::Denied)),
-            r#"window.__RATTLEKIT__.resolve(7, false, JSON.parse("{\"error\":\"command not allowed\"}"))"#
+            r#"window.__RATTLEKIT__.resolve(7, false, JSON.parse("{\"code\":\"command_not_allowed\",\"error\":\"command not allowed\"}"))"#
         );
     }
 
@@ -864,7 +902,7 @@ mod tests {
         let err = wrap_command(&handler, Invoke::new(1, "missing", Value::Null));
         assert_eq!(
             err,
-            r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+            r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
         );
     }
 
@@ -1003,7 +1041,7 @@ mod tests {
         // and answered exactly like an unknown command.
         assert_eq!(
             dispatch(&counting, &acl, "settings", raw).unwrap(),
-            r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+            r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
         );
         // The command itself is not allowed even in "main".
         assert_eq!(
@@ -1014,7 +1052,7 @@ mod tests {
                 r#"{"id":2,"command":"other","payload":null}"#
             )
             .unwrap(),
-            r#"window.__RATTLEKIT__.resolve(2, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+            r#"window.__RATTLEKIT__.resolve(2, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
@@ -1035,7 +1073,7 @@ mod tests {
                 r#"{"id":1,"command":"echo","payload":null}"#
             )
             .unwrap(),
-            r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+            r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -1155,7 +1193,7 @@ mod tests {
             .expect("no reply after a panic");
         assert_eq!(
             reply,
-            r#"window.__RATTLEKIT__.resolve(5, false, JSON.parse("{\"error\":\"backend error\"}"))"#
+            r#"window.__RATTLEKIT__.resolve(5, false, JSON.parse("{\"code\":\"backend_error\",\"error\":\"backend error\"}"))"#
         );
         pool.shutdown();
     }

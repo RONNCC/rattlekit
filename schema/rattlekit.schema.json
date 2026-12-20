@@ -10,11 +10,11 @@
       "type": "string"
     },
     "productName": {
-      "description": "Product name. Defaults to the crate name.",
+      "description": "Product name. Defaults to \"RattleKit App\".",
       "type": "string"
     },
     "version": {
-      "description": "App version. Defaults to the crate version.",
+      "description": "App version. Defaults to \"0.0.0\".",
       "type": "string"
     },
     "identifier": {
@@ -71,12 +71,12 @@
         "title": { "type": "string" },
         "width": {
           "description": "Width in logical pixels. Default 800.",
-          "type": "number",
+          "type": "integer",
           "exclusiveMinimum": 0
         },
         "height": {
           "description": "Height in logical pixels. Default 600.",
-          "type": "number",
+          "type": "integer",
           "exclusiveMinimum": 0
         },
         "resizable": {
@@ -85,12 +85,12 @@
         },
         "minWidth": {
           "description": "Minimum inner width in logical pixels, with minHeight.",
-          "type": "number",
+          "type": "integer",
           "exclusiveMinimum": 0
         },
         "minHeight": {
           "description": "Minimum inner height in logical pixels, with minWidth.",
-          "type": "number",
+          "type": "integer",
           "exclusiveMinimum": 0
         },
         "url": {
@@ -108,7 +108,7 @@
           "type": ["string", "null"]
         },
         "capabilities": {
-          "description": "Capability files to load, or [] to load capabilities/*.json if present, else allow nothing.",
+          "description": "Capability file references. A bare name or a path resolves under capabilities/ next to rattlekit.json. Empty means no capability is loaded, so every command is denied.",
           "type": "array",
           "items": { "type": "string" }
         }

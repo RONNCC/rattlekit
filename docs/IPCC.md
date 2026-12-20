@@ -47,23 +47,25 @@ window.rattlekit = {
 
 ## Error shape
 
-A failed call rejects the promise with an error object:
+A failed call rejects the promise with an error object carrying a stable `code`:
 
 ```json
-{ "error": "message" }
+{ "error": "message", "code": "code" }
 ```
 
-`InvokeError::App` adds the app's own fields:
+The framework's codes: `command_not_found` (also the answer to a denied command), `command_not_allowed`, `invalid_payload`, `backend_error`, `busy` (the worker queue is full), `timeout` (the bridge gave up waiting), `bad payload` (the message could not be sent).
+
+An app error (`InvokeError::App`) uses the app's own code and may add `data`:
 
 ```json
-{ "error": "message", "code": "ErrorType", "data": { ... } }
+{ "error": "message", "code": "NOTE_MISSING", "data": { "id": 42 } }
 ```
 
 The one deliberately opaque case is the allowlist. A denied command is answered exactly like an unknown one (`{"error":"command not found"}`), so a caller cannot probe which commands exist or why it was denied. Every other failure is intentionally detailed, so apps can react: `invalid payload: <serde message>` for a payload that does not deserialize, `backend error` when the backend fails or panics, and the app's `code`, `message` and `data` for a handler's own error.
 
 ## Security rules
 
-1. **Origin.** IPC is accepted only from the app's own origin, or the exact dev server origin in a debug build. The bridge is injected into every frame, so the origin check is the trust boundary.
+1. **Origin.** IPC is accepted only from the app's own origin, or the exact dev server origin in a debug build. The bridge is an initialization script, which on macOS and Linux runs in the main frame only (on Windows, wry injects into subframes too), so the origin check is the trust boundary.
 2. **Allowlist.** A command runs only if a capability grants `allow-<command>`. `deny-<command>` wins over an allow. Nothing is allowed by default: with no capabilities, every command is denied.
 3. **Opaque allowlist errors.** A denied command and an unknown command get the same `{"error":"command not found"}` answer, so a caller cannot probe the command table. Other errors are detailed on purpose (see Error shape).
 

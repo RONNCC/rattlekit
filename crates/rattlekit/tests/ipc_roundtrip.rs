@@ -80,7 +80,7 @@ fn ipc_roundtrip_through_app() {
     .unwrap();
     assert_eq!(
         err,
-        r#"window.__RATTLEKIT__.resolve(8, false, JSON.parse("{\"error\":\"backend error\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(8, false, JSON.parse("{\"code\":\"backend_error\",\"error\":\"backend error\"}"))"#
     );
 
     let missing = handle_raw(
@@ -90,7 +90,7 @@ fn ipc_roundtrip_through_app() {
     .unwrap();
     assert_eq!(
         missing,
-        r#"window.__RATTLEKIT__.resolve(9, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(9, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
     );
 
     // Malformed envelopes get no response, unless they name an id: then the
@@ -119,7 +119,7 @@ fn default_handler_denies_everything() {
     let raw = r#"{"id":1,"command":"anything","payload":null}"#;
     assert_eq!(
         handle_raw(app.invoke_handler(), raw).unwrap(),
-        r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
     );
 }
 
@@ -159,7 +159,7 @@ fn acl_denies_a_command_before_it_reaches_the_handler() {
             r#"{"id":2,"command":"fail","payload":null}"#
         )
         .unwrap(),
-        r#"window.__RATTLEKIT__.resolve(2, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(2, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
     );
     // Listed, but for another window: denied without running the handler.
     assert_eq!(
@@ -170,7 +170,7 @@ fn acl_denies_a_command_before_it_reaches_the_handler() {
             r#"{"id":3,"command":"echo","payload":1}"#
         )
         .unwrap(),
-        r#"window.__RATTLEKIT__.resolve(3, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(3, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -190,7 +190,7 @@ fn builder_without_capabilities_allows_nothing() {
             r#"{"id":1,"command":"echo","payload":null}"#
         )
         .unwrap(),
-        r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"error\":\"command not found\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
     );
 }
 

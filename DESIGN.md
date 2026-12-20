@@ -48,7 +48,7 @@ Defaults: `productName` = crate name, `version` = crate version, `identifier` re
 { "identifier": "default", "description": "", "windows": ["main"], "permissions": ["allow-greet", "allow-note-save"] }
 ```
 
-Permission id grammar for 0.0.1: `allow-<command>` or `deny-<command>`; `core:default` expands to the framework's own commands (`core:event:default`: listen/emit). Deny wins. Default deny: a command not allowed is rejected with a generic error.
+Permission id grammar for 0.0.1: `allow-<command>` or `deny-<command>`, plus `core:default` for the framework's own commands. Deny wins. Default deny: a command not allowed is rejected with a generic error.
 
 ### IPC envelope
 

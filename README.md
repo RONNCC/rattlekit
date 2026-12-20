@@ -13,9 +13,9 @@ RattleKit never bundles a browser: it renders in the OS webview (WKWebView on ma
 Measured on 2026-12-18 (details, commands and caveats in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
 
 - **2.2 MB** host binary for the Instrument example, versus 6.3 MB for a minimal Tauri 2 app and 289 MB for a minimal Electron app (Tauri and Electron were built in Linux arm64 containers; RattleKit ran natively on macOS).
-- **~71 MB** resident memory 10 s after launch on macOS, versus ~150 MB (Tauri 2) and ~566 MB (Electron). On the same OS the gap is small: in one Linux container the whole tree is ~490 MB against Tauri's ~442 MB, since both pay for WebKit's content process. The case is size, memory on macOS, and the build, not raw speed.
+- **Memory: parity with Tauri, not a win.** On one OS (Linux arm64 container, whole process tree) RattleKit is ~490 MB against Tauri's ~442 MB, since both pay for WebKit's content process. The macOS-only numbers (~71 MB host vs Tauri's ~150 MB) compare different webviews and OSes, so they are not a fair gap. The case is size and the build, not memory.
 - **11 s** clean release build of the host; Tauri 2's minimal app took 35 s, Electron's install-plus-package took 44 s.
-- **156 ms** to first frame for Instrument (99 ms to the window on Linux). Startup is comparable across all three; the case is size, memory and the build, not raw speed.
+- **156 ms** to first frame for Instrument, measured in the page (99 ms to the window on Linux, by `xdotool`). Tauri's 82 ms is window time under Xvfb: a different event, so startup is comparable across all three, not a RattleKit win.
 
 ## How it fits together
 
@@ -62,7 +62,7 @@ What that buys an app:
 - **Default-deny capabilities.** A command runs only when a capability file allows it for that window label; deny wins. The same file can scope commands per window.
 - **Typed shared state.** `Builder::manage(T)` and `Manager::state::<T>()` share any `Send + Sync` value with commands instead of global statics.
 - **App errors reach the frontend intact.** `InvokeError::App { code, message, data }` rejects the invoke promise with a structured object, not a generic string.
-- **One envelope, both directions.** `{id, command, payload}` in, `resolve(id, ok, payload)` out; the bridge is ~40 lines of vanilla JS.
+- **One envelope, both directions.** `{id, command, payload}` in, `resolve(id, ok, payload)` out; the bridge is ~90 lines of vanilla JS.
 
 ## Examples
 
@@ -87,7 +87,7 @@ Real apps built on the 0.0.1 runtime, each with its own design system:
 | OS | Webview | 0.0.1 |
 |----|---------|-------|
 | macOS | WKWebView | supported (Rust host); Rattle backend linking is Linux-only for now |
-| Linux | WebKitGTK 4.1 | build-supported, GUI untested |
+| Linux | WebKitGTK 4.1 | build-supported; window startup measured under Xvfb (docs/BENCHMARKS.md) |
 | Windows | WebView2 | untested |
 
 The webview engine comes from the OS; RattleKit never bundles a browser.
