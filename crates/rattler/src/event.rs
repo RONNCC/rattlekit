@@ -1,6 +1,6 @@
 //! Event bus between backend and webview.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
 
@@ -65,13 +65,26 @@ impl Event {
 }
 
 /// Delivers an event to the webview. Installed by the app runtime.
-type Emitter = Box<dyn Fn(&Event) -> Result<(), Error> + Send + Sync>;
+type EmitterFn = dyn Fn(&Event) -> Result<(), Error> + Send + Sync;
+type Emitter = Arc<EmitterFn>;
 
-static EMITTER: OnceLock<Emitter> = OnceLock::new();
+static EMITTER: RwLock<Option<Emitter>> = RwLock::new(None);
 
-/// Installs the process-wide emitter. Only the first call is kept.
-pub fn set_emitter(emitter: Emitter) {
-    let _ = EMITTER.set(emitter);
+/// Installs the process-wide emitter, replacing any earlier one: a process
+/// that runs a second app must not keep delivering to the first one's dead
+/// webviews.
+pub fn set_emitter(emitter: Box<EmitterFn>) {
+    *EMITTER
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::from(emitter));
+}
+
+/// The current emitter, cloned out so no lock is held while it runs.
+fn emitter() -> Option<Emitter> {
+    EMITTER
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// Emits an event to the frontend from anywhere in the app: a command
@@ -79,14 +92,17 @@ pub fn set_emitter(emitter: Emitter) {
 ///
 /// Returns an error when no webview is connected yet.
 pub fn emit_to_frontend(name: impl Into<String>, payload: Value) -> Result<(), Error> {
-    deliver(EMITTER.get(), &Event::new(name, payload))
+    deliver(emitter().as_ref(), &Event::new(name, payload))
 }
 
 /// Emits an event to one window's webview, by label.
 ///
 /// Returns an error when that window is not open.
 pub fn emit_to_window(label: &str, name: impl Into<String>, payload: Value) -> Result<(), Error> {
-    deliver(EMITTER.get(), &Event::new(name, payload).targeting(label))
+    deliver(
+        emitter().as_ref(),
+        &Event::new(name, payload).targeting(label),
+    )
 }
 
 fn deliver(emitter: Option<&Emitter>, event: &Event) -> Result<(), Error> {
@@ -106,7 +122,7 @@ mod tests {
     fn delivers_to_emitter_or_errors() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        let emitter: Emitter = Box::new(move |event: &Event| {
+        let emitter: Emitter = Arc::new(move |event: &Event| {
             sink.lock().unwrap().push(event.to_js());
             Ok(())
         });
@@ -117,8 +133,32 @@ mod tests {
     }
 
     #[test]
+    fn set_emitter_replaces_the_previous_one() {
+        // EMITTER is process-wide and other tests share it, so this asserts
+        // the routing (a later install wins), not an exact delivery count.
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first = Arc::clone(&hits);
+        set_emitter(Box::new(move |_: &Event| {
+            first.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }));
+        let _ = emit_to_frontend("first", Value::Null);
+        let after_first = hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after_first, 1);
+
+        let second = Arc::clone(&hits);
+        set_emitter(Box::new(move |_: &Event| {
+            second.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }));
+        let _ = emit_to_frontend("second", Value::Null);
+        // The replacement ran, not the first emitter.
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 11);
+    }
+
+    #[test]
     fn emitter_error_is_returned() {
-        let emitter: Emitter = Box::new(|_: &Event| Err(Error::Ipc("webview gone".into())));
+        let emitter: Emitter = Arc::new(|_: &Event| Err(Error::Ipc("webview gone".into())));
         let error = deliver(Some(&emitter), &Event::new("x", Value::Null)).unwrap_err();
         assert!(error.to_string().contains("webview gone"), "{error}");
     }
