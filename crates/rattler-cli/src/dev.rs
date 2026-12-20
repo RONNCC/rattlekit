@@ -29,27 +29,17 @@ fn backend_plan(has_backend: bool, os: &str) -> Backend {
     }
 }
 
-/// Build and run the app in debug mode.
-pub fn run(dev_url: Option<String>) -> Result<(), String> {
-    let (config_path, config) = load_config()?;
-    let project = config_path.parent().unwrap_or(Path::new("."));
-    let host = project.join("host");
+/// Build the app backend when one exists and this platform can link it.
+pub fn ensure_backend(project: &Path) -> Result<(), String> {
     let backend = project.join("backend");
-
-    require_tool(
-        "Rust toolchain",
-        "cargo",
-        "to build the host runtime and the app",
-        RUST_INSTALL,
-    )?;
-    match backend_plan(
-        backend.join("src/main.rt").is_file(),
-        std::env::consts::OS,
-    ) {
-        Backend::None => {}
-        Backend::Unsupported => eprintln!(
-            "rattler: backend/src/main.rt found but the Rattle backend links on Linux only; skipping the rattle toolchain check"
-        ),
+    match backend_plan(backend.join("src/main.rt").is_file(), std::env::consts::OS) {
+        Backend::None => Ok(()),
+        Backend::Unsupported => {
+            eprintln!(
+                "rattler: backend/src/main.rt found but the Rattle backend links on Linux only; skipping the rattle toolchain check"
+            );
+            Ok(())
+        }
         Backend::Build => {
             require_tool(
                 "Rattle toolchain",
@@ -63,10 +53,30 @@ pub fn run(dev_url: Option<String>) -> Result<(), String> {
                 .arg("build")
                 .current_dir(&backend)
                 .status()
-                .map_err(|e| format!("failed to run `rattle build` in `{}`: {e}", backend.display()))?;
-            exit_like(status, "rattle build")?;
+                .map_err(|e| {
+                    format!(
+                        "failed to run `rattle build` in `{}`: {e}",
+                        backend.display()
+                    )
+                })?;
+            exit_like(status, "rattle build")
         }
     }
+}
+
+/// Build and run the app in debug mode.
+pub fn run(dev_url: Option<String>) -> Result<(), String> {
+    let (config_path, config) = load_config()?;
+    let project = config_path.parent().unwrap_or(Path::new("."));
+    let host = project.join("host");
+
+    require_tool(
+        "Rust toolchain",
+        "cargo",
+        "to build the host runtime and the app",
+        RUST_INSTALL,
+    )?;
+    ensure_backend(project)?;
 
     run_hook(&config.build.before_dev_command, "beforeDevCommand")?;
 
