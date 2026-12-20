@@ -506,16 +506,28 @@ fn run_loop(
     handle: &RuntimeHandle,
     callback: impl FnOnce(&RuntimeHandle) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
-    callback(handle)?;
-    MAIN.with(|main| drain_pending(shared, proxy, &event_loop, &mut main.borrow_mut()))?;
-    if MAIN.with(|main| main.borrow().windows.is_empty()) {
-        // Nothing to show: running the loop would idle forever.
-        return Err(RuntimeError::Window("no window was created".into()));
-    }
     let (mut exit_work, mut on_exit) = MAIN.with(|main| {
         let mut state = main.borrow_mut();
         (state.exit_work.take(), state.on_exit.take())
     });
+    // Every return from here on runs the exit path, so a pool and exit hook
+    // handed to `run_exit` are never dropped unrun.
+    let early = callback(handle)
+        .and_then(|()| {
+            MAIN.with(|main| drain_pending(shared, proxy, &event_loop, &mut main.borrow_mut()))
+        })
+        .and_then(|_| {
+            if MAIN.with(|main| main.borrow().windows.is_empty()) {
+                // Nothing to show: running the loop would idle forever.
+                Err(RuntimeError::Window("no window was created".into()))
+            } else {
+                Ok(())
+            }
+        });
+    if let Err(error) = early {
+        let _ = finish_exit(&mut exit_work, EXIT_DRAIN_TIMEOUT, &mut on_exit);
+        return Err(error);
+    }
 
     // `run_return`, not `run`: tao's `run` exits the process from the loop
     // and never returns, so the drain and the app's exit hook below could

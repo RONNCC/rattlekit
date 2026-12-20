@@ -8,7 +8,7 @@ use rattlekit_config::config::Config;
 
 use rattlekit_runtime::WebviewId;
 #[cfg(feature = "wry")]
-use rattlekit_runtime::{RuntimeHandle, WindowAttributes, WindowId};
+use rattlekit_runtime::{RuntimeError, RuntimeHandle, WindowAttributes, WindowId};
 
 use crate::acl::Acl;
 use crate::assets::{self, AssetResolver};
@@ -230,8 +230,9 @@ impl App {
             handle: window_handle,
             windows: Arc::clone(&window_ids),
         });
-        // Setup hooks see the same handle commands get, before any window
-        // exists, so they can adjust what the loop opens.
+        // Setup hooks see the same handle commands get. No window exists yet,
+        // so `AppHandle::create_window` from a hook is queued for the loop
+        // (the runtime doc for `on_setup` says so).
         if !on_setup.is_empty() {
             let app_handle = manager.state::<AppHandle>();
             for hook in &on_setup {
@@ -457,10 +458,7 @@ impl AppHandle {
                 .with_resizable(config.resizable)
                 .with_min_size(config.min_width, config.min_height),
         )?;
-        self.windows
-            .lock()
-            .expect("window map lock")
-            .insert(label.to_string(), id);
+        lock_or_recover(&self.windows).insert(label.to_string(), id);
         Ok(id)
     }
 
@@ -484,12 +482,17 @@ impl AppHandle {
 
     /// Closes the window `label`, ending the app when it was the last one.
     pub fn close(&self, label: &str) -> Result<(), Error> {
-        let id = self.window(label)?;
-        // Only forget the label once the close succeeded: on failure the
-        // window is still there and must stay addressable.
-        self.handle.close_window(id).map_err(Error::from)?;
-        lock_or_recover(&self.windows).remove(label);
-        Ok(())
+        // Forgot before the close, under one lock, so a concurrent
+        // `create_window` cannot reinsert the label and then lose it when
+        // the runtime prunes the closed window.
+        let id = lock_or_recover(&self.windows)
+            .remove(label)
+            .ok_or_else(|| Error::Runtime(format!("unknown window {label:?}")))?;
+        match self.handle.close_window(id) {
+            // The runtime already dropped it (a concurrent close): done.
+            Err(RuntimeError::Window(_)) => Ok(()),
+            result => result.map_err(Error::from),
+        }
     }
 }
 
@@ -583,7 +586,9 @@ fn validate_window_labels(
 /// `build.devUrl`; an empty value counts as unset. Only a debug build uses
 /// it (`debug`): a release binary never loads (or trusts) a dev origin.
 fn dev_url_from(env: Option<String>, config: Option<String>) -> Option<String> {
-    env.or(config).filter(|url| !url.is_empty())
+    // An empty env value is unset, so it falls back to the config.
+    let unset_if_empty = |url: Option<String>| url.filter(|url| !url.is_empty());
+    unset_if_empty(env).or_else(|| unset_if_empty(config))
 }
 
 /// The dev server URL to actually load: [`dev_url_from`], gated on `debug`.
@@ -652,8 +657,16 @@ fn window_url(url: Option<&str>, dev_origin: Option<&str>) -> Option<String> {
         return None;
     }
     let path = url.trim_start_matches("./");
-    Some(format!("{}/{}", app_origins()[0], path))
+    // Always the rattlekit:// form: on Windows wry rewrites exactly that
+    // prefix to http://rattlekit.localhost before the protocol handler sees
+    // it, and an http:// URL written here would bypass the handler.
+    Some(format!("{}/{}", APP_ORIGIN, path))
 }
+
+/// The app's own origin, in the scheme the custom protocol is registered
+/// under. `app_origins` also lists Windows' rewritten http form, which is
+/// what the webview reports after the rewrite.
+const APP_ORIGIN: &str = "rattlekit://localhost";
 
 /// The initialization script that tells the bridge which window it runs in.
 /// The label is a JSON string literal, so a quote in it cannot break out of
@@ -951,7 +964,7 @@ mod tests {
         let (main_url, main_script) = attrs(Some("settings.html"), "main");
         let (dev_url, dev_script) = attrs(Some("http://localhost:5173/app"), "dev");
         let (default_url, _) = attrs(None, "plain");
-        assert_eq!(main_url, format!("{}/settings.html", app_origins()[0]));
+        assert_eq!(main_url, "rattlekit://localhost/settings.html");
         assert_eq!(dev_url, "http://localhost:5173/app");
         assert_eq!(default_url, "http://localhost:5173");
         // Each window's script names its own label.
@@ -1022,6 +1035,11 @@ mod tests {
         );
         assert_eq!(dev_url_from(None, None), None);
         assert_eq!(dev_url_from(Some(String::new()), None), None);
+        // An empty env value is unset, so the config still applies.
+        assert_eq!(
+            dev_url_from(Some(String::new()), Some("http://localhost:4000".into())).as_deref(),
+            Some("http://localhost:4000")
+        );
     }
 
     #[test]

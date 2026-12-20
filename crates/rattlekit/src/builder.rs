@@ -96,10 +96,12 @@ impl Builder {
         self
     }
 
-    /// Runs `f` once the windows exist and before the event loop starts.
+    /// Runs `f` before any window is created and before the event loop starts.
     ///
-    /// Hooks run in registration order and get the [`AppHandle`], so they can
-    /// open, retitle or focus a window up front.
+    /// Hooks run in registration order and get the [`AppHandle`]. No window
+    /// exists yet, so [`AppHandle::create_window`] from a hook is queued and
+    /// applied when the loop starts; retitling or focusing an existing window
+    /// from a hook fails until the configured windows are open.
     #[cfg(feature = "wry")]
     pub fn on_setup<F>(mut self, f: F) -> Self
     where
