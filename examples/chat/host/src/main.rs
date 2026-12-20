@@ -135,6 +135,7 @@ fn title_for(text: &str) -> String {
     title
 }
 
+#[rattlekit::command(raw)]
 fn chat_new(_invoke: Invoke) -> InvokeResponse {
     let mut chat = locked();
     let id = chat.next_id;
@@ -143,6 +144,7 @@ fn chat_new(_invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "id": id }))
 }
 
+#[rattlekit::command(raw)]
 fn chat_list(_invoke: Invoke) -> InvokeResponse {
     let chat = locked();
     // Most recent first, like every chat sidebar.
@@ -152,6 +154,7 @@ fn chat_list(_invoke: Invoke) -> InvokeResponse {
     Ok(json!(list))
 }
 
+#[rattlekit::command(raw)]
 fn chat_history(invoke: Invoke) -> InvokeResponse {
     let id = conversation_id(&invoke)?;
     let chat = locked();
@@ -168,6 +171,7 @@ fn chat_history(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "id": id, "title": conversation.title, "messages": messages }))
 }
 
+#[rattlekit::command(raw)]
 fn chat_send(invoke: Invoke) -> InvokeResponse {
     let id = conversation_id(&invoke)?;
     let text = field(&invoke, "text").unwrap_or("").trim().to_string();
@@ -208,6 +212,7 @@ fn chat_send(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "ack": true, "id": id }))
 }
 
+#[rattlekit::command(raw)]
 fn chat_delete(invoke: Invoke) -> InvokeResponse {
     let id = conversation_id(&invoke)?;
     let mut chat = locked();

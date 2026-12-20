@@ -68,6 +68,14 @@ fn call(raw: &str) -> String {
 }
 
 #[test]
+fn the_function_keeps_its_name_and_is_callable_as_rust() {
+    // `add` is the user's function, not the IPC wrapper.
+    assert_eq!(add(2, 3), Ok(5));
+    assert_eq!(ping(), Ok("pong"));
+    assert_eq!(inc(41), Ok(42));
+}
+
+#[test]
 fn multi_arg_command_gets_an_object_payload() {
     assert_eq!(
         call(r#"{"id":1,"command":"add","payload":{"a":2,"b":3}}"#),

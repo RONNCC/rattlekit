@@ -1,5 +1,6 @@
 use rattlekit::ipc::{Invoke, InvokeResponse};
 
+#[rattlekit::command(raw)]
 fn ping(invoke: Invoke) -> InvokeResponse {
     Ok(invoke.payload().clone())
 }

@@ -198,17 +198,20 @@ fn id_of(invoke: &Invoke) -> Result<u64, InvokeError> {
         .ok_or_else(|| InvokeError::InvalidPayload("missing note id".into()))
 }
 
+#[rattlekit::command(raw)]
 fn notes_list(_invoke: Invoke) -> InvokeResponse {
     let store = STORE.lock().map_err(|_| InvokeError::Backend)?;
     Ok(json!(listing(&store.notes, "")))
 }
 
+#[rattlekit::command(raw)]
 fn notes_search(invoke: Invoke) -> InvokeResponse {
     let query = field(&invoke, "query");
     let store = STORE.lock().map_err(|_| InvokeError::Backend)?;
     Ok(json!(listing(&store.notes, &query)))
 }
 
+#[rattlekit::command(raw)]
 fn note_get(invoke: Invoke) -> InvokeResponse {
     let id = id_of(&invoke)?;
     let store = STORE.lock().map_err(|_| InvokeError::Backend)?;
@@ -220,6 +223,7 @@ fn note_get(invoke: Invoke) -> InvokeResponse {
         .ok_or_else(|| InvokeError::InvalidPayload(format!("no note {id}")))
 }
 
+#[rattlekit::command(raw)]
 fn note_create(_invoke: Invoke) -> InvokeResponse {
     let mut store = STORE.lock().map_err(|_| InvokeError::Backend)?;
     let id = store.next_id;
@@ -241,6 +245,7 @@ fn note_create(_invoke: Invoke) -> InvokeResponse {
     Ok(detail(&created))
 }
 
+#[rattlekit::command(raw)]
 fn note_save(invoke: Invoke) -> InvokeResponse {
     let id = id_of(&invoke)?;
     let title = field(&invoke, "title");
@@ -267,6 +272,7 @@ fn note_save(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "saved": true, "updated": saved.updated }))
 }
 
+#[rattlekit::command(raw)]
 fn note_delete(invoke: Invoke) -> InvokeResponse {
     let id = id_of(&invoke)?;
     let mut store = STORE.lock().map_err(|_| InvokeError::Backend)?;

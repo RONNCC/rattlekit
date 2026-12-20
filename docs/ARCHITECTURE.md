@@ -51,7 +51,7 @@ fn add(a: u32, b: u32) -> Result<u32, String> {
 }
 ```
 
-The function is renamed to `add_impl`, and a wrapper `fn add(invoke: Invoke) -> InvokeResponse` is generated. The payload is a JSON object with one field per argument, in declaration order. Two special cases: no arguments ignore the payload, and one argument is the payload itself (`fn save(note: Note)` takes a `Note` object). A payload that does not deserialize returns `InvokeError::InvalidPayload`. `Ok(value)` becomes JSON; `Err(err)` becomes `InvokeError::App` with the error type's short name as `code`, `err.to_string()` as `message`, and the JSON of `err` as `data`.
+`add` keeps its name and signature, so Rust code still calls `add(1, 2)`; the macro adds a hidden `__cmd__add(invoke: Invoke) -> InvokeResponse` wrapper that `generate_handler!` dispatches to. The payload shape follows the argument count: no arguments ignore the payload, one argument is the payload itself (`fn save(note: Note)` takes a `Note` object), and two or more arguments are a JSON object with one field per argument, in declaration order. `payload = "arg"` or `payload = "object"` overrides that, and `#[command(raw)]` passes the `Invoke` straight through. A payload that does not deserialize returns `InvokeError::InvalidPayload`. `Ok(value)` becomes JSON; `Err(err)` becomes `InvokeError::App` with the error type's short name as `code`, `err.to_string()` as `message`, and the JSON of `err` as `data`.
 
 ## Design invariants
 

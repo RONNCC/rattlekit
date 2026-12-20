@@ -11,6 +11,7 @@ use serde_json::json;
 
 static START: OnceLock<Instant> = OnceLock::new();
 
+#[rattlekit::command(raw)]
 fn greet(invoke: Invoke) -> InvokeResponse {
     let name = invoke
         .payload()
@@ -32,6 +33,7 @@ fn hostname() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+#[rattlekit::command(raw)]
 fn system_info(_invoke: Invoke) -> InvokeResponse {
     Ok(json!({
         "os": std::env::consts::OS,
@@ -42,12 +44,14 @@ fn system_info(_invoke: Invoke) -> InvokeResponse {
     }))
 }
 
+#[rattlekit::command(raw)]
 fn uptime(_invoke: Invoke) -> InvokeResponse {
     let seconds = START.get_or_init(Instant::now).elapsed().as_secs();
     Ok(json!({ "seconds": seconds }))
 }
 
 /// Lists a directory, but only inside the process working directory.
+#[rattlekit::command(raw)]
 fn read_dir(invoke: Invoke) -> InvokeResponse {
     let requested = invoke
         .payload()

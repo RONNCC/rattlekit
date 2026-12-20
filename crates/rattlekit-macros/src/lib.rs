@@ -73,21 +73,35 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// The wrapper replaces the original function: it keeps the name, takes an
-/// `rattlekit::ipc::Invoke` and returns a `rattlekit::ipc::InvokeResponse`, so `generate_handler![add]`
-/// works unchanged. The original body stays available as `add_impl`, with
-/// the original signature and the same visibility as the original function.
+/// The original function is kept unchanged: same name, signature, body and
+/// visibility, so normal Rust code still calls `add(1, 2)`. Next to it the
+/// macro emits a hidden wrapper, `__cmd__add`, that takes an
+/// `rattlekit::ipc::Invoke` and returns a `rattlekit::ipc::InvokeResponse`;
+/// `generate_handler![add]` dispatches to that wrapper by name.
 ///
 /// # Payload
 ///
-/// The payload is a JSON object with one field per argument, named after the
-/// argument and in declaration order. Two special cases:
+/// The shape depends on the number of arguments, so adding or removing one
+/// changes the wire format:
 ///
 /// - no arguments: the payload is ignored, even when it is not null,
 /// - exactly one argument: the payload is that argument itself, so
 ///   `fn save(note: Note)` takes a `Note` object directly. A primitive
 ///   argument, `fn inc(n: u32)`, takes the bare JSON number `3`, not
-///   `{"n": 3}`.
+///   `{"n": 3}`,
+/// - two or more arguments: the payload is a JSON object with one field per
+///   argument, named after the argument and in declaration order.
+///
+/// Override the inferred shape with `payload = "arg"` or
+/// `payload = "object"`:
+///
+/// ```ignore
+/// #[rattlekit::command(payload = "object")]
+/// fn inc(n: u32) -> Result<u32, String> { Ok(n + 1) } // takes `{"n": 3}`
+/// ```
+///
+/// `#[command(raw)]` skips payload parsing: the single argument is the
+/// `Invoke` itself, for commands that read it directly.
 ///
 /// A payload that does not deserialize returns
 /// `rattlekit::ipc::InvokeError::InvalidPayload` with the serde error.
@@ -122,32 +136,77 @@ pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `#[command]` or `#[command(code = "note_not_found")]`.
+/// How the payload is deserialized; inferred from the argument count unless
+/// `#[command(payload = "...")]` overrides it.
+#[derive(Clone, Copy, PartialEq)]
+enum PayloadShape {
+    /// The payload is the single argument itself.
+    Arg,
+    /// The payload is an object with one field per argument.
+    Object,
+}
+
+/// `#[command]`, `#[command(raw)]`, or `#[command(code = "note_not_found", payload = "object")]`.
+#[derive(Default)]
 struct CommandAttr {
     code: Option<syn::LitStr>,
+    payload: Option<(PayloadShape, Span)>,
+    raw: bool,
 }
 
 impl Parse for CommandAttr {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut code = None;
+        let mut attr = Self::default();
         while !input.is_empty() {
             let ident: syn::Ident = input.parse()?;
-            input.parse::<Token![=]>()?;
-            if ident != "code" {
-                return Err(syn::Error::new(
-                    ident.span(),
-                    format!("unknown #[command] argument `{ident}`: expected `code = \"...\"`"),
-                ));
+            match ident.to_string().as_str() {
+                "raw" => {
+                    if attr.raw {
+                        return Err(syn::Error::new(ident.span(), "duplicate `raw` argument"));
+                    }
+                    attr.raw = true;
+                }
+                "code" => {
+                    input.parse::<Token![=]>()?;
+                    if attr.code.is_some() {
+                        return Err(syn::Error::new(ident.span(), "duplicate `code` argument"));
+                    }
+                    attr.code = Some(input.parse()?);
+                }
+                "payload" => {
+                    input.parse::<Token![=]>()?;
+                    if attr.payload.is_some() {
+                        return Err(syn::Error::new(ident.span(), "duplicate `payload` argument"));
+                    }
+                    let shape: syn::LitStr = input.parse()?;
+                    let parsed = match shape.value().as_str() {
+                        "arg" => PayloadShape::Arg,
+                        "object" => PayloadShape::Object,
+                        other => {
+                            return Err(syn::Error::new(
+                                shape.span(),
+                                format!(
+                                    "unknown payload shape `{other}`: expected `arg` or `object`"
+                                ),
+                            ))
+                        }
+                    };
+                    attr.payload = Some((parsed, shape.span()));
+                }
+                other => {
+                    return Err(syn::Error::new(
+                        ident.span(),
+                        format!(
+                            "unknown #[command] argument `{other}`: expected `raw`, `code = \"...\"` or `payload = \"...\"`"
+                        ),
+                    ))
+                }
             }
-            if code.is_some() {
-                return Err(syn::Error::new(ident.span(), "duplicate `code` argument"));
-            }
-            code = Some(input.parse()?);
             if input.peek(Token![,]) {
                 input.parse::<Token![,]>()?;
             }
         }
-        Ok(Self { code })
+        Ok(attr)
     }
 }
 
@@ -176,7 +235,8 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
     }
 
     let ident = &func.sig.ident;
-    let impl_ident = format_ident!("{ident}_impl");
+    // Reserved prefix, so the wrapper cannot collide with a user function.
+    let wrapper_ident = format_ident!("__cmd__{ident}");
     let args_ident = format_ident!("__RattleKit{}Args", ident);
     let vis = &func.vis;
     let attrs = &func.attrs;
@@ -203,46 +263,74 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
             },
         }
     }
-    let err_ty = result_types(output)?.1;
-    let code = match &attr.code {
-        Some(code) => quote! { ::std::string::String::from(#code) },
-        None => quote! {
-            ::std::any::type_name::<#err_ty>()
-                .rsplit("::")
-                .next()
-                .unwrap_or("error")
-                .to_string()
-        },
-    };
     let inputs = &func.sig.inputs;
     let field_idents: Vec<_> = params.iter().map(|(ident, _)| ident).collect();
     let field_tys: Vec<_> = params.iter().map(|(_, ty)| ty).collect();
 
-    // Payload parsing and the call into the original function.
-    let call = match params.len() {
-        0 => quote! { #impl_ident() },
-        1 => quote! {
-            let arg = ::serde_json::from_value(invoke.payload().clone())
-                .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
-            #impl_ident(arg)
-        },
-        _ => quote! {
-            #[derive(::serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct #args_ident {
-                #(#field_idents: #field_tys,)*
-            }
-            let #args_ident { #(#field_idents,)* } = ::serde_json::from_value(invoke.payload().clone())
-                .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
-            #impl_ident(#(#field_idents),*)
+    // Payload parsing and the call into the original function. The shape
+    // depends on the argument count unless the attribute overrides it.
+    let shape = match attr.payload {
+        Some((shape, _)) => Some(shape),
+        None => match params.len() {
+            0 => None,
+            1 => Some(PayloadShape::Arg),
+            _ => Some(PayloadShape::Object),
         },
     };
-
-    Ok(quote! {
-        #(#attrs)*
-        #vis fn #impl_ident(#inputs) #output #block
-
-        #vis fn #ident(invoke: ::rattlekit::ipc::Invoke) -> ::rattlekit::ipc::InvokeResponse {
+    if let Some((_, span)) = attr.payload {
+        if matches!(shape, Some(PayloadShape::Object)) && params.is_empty() {
+            return Err(syn::Error::new(
+                span,
+                "an object payload needs at least one argument",
+            ));
+        }
+        if matches!(shape, Some(PayloadShape::Arg)) && params.len() != 1 {
+            return Err(syn::Error::new(
+                span,
+                "`payload = \"arg\"` needs exactly one argument",
+            ));
+        }
+    }
+    // `raw`: the function takes the `Invoke` and returns the response itself.
+    let body = if attr.raw {
+        if params.len() != 1 {
+            return Err(syn::Error::new(
+                ident.span(),
+                "`#[command(raw)]` needs exactly one argument, the `Invoke`",
+            ));
+        }
+        quote! { #ident(invoke) }
+    } else {
+        let err_ty = result_types(output)?.1;
+        let code = match &attr.code {
+            Some(code) => quote! { ::std::string::String::from(#code) },
+            None => quote! {
+                ::std::any::type_name::<#err_ty>()
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or("error")
+                    .to_string()
+            },
+        };
+        let call = match shape {
+            None => quote! { #ident() },
+            Some(PayloadShape::Arg) => quote! {
+                let arg = ::serde_json::from_value(invoke.payload().clone())
+                    .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
+                #ident(arg)
+            },
+            Some(PayloadShape::Object) => quote! {
+                #[derive(::serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct #args_ident {
+                    #(#field_idents: #field_tys,)*
+                }
+                let #args_ident { #(#field_idents,)* } = ::serde_json::from_value(invoke.payload().clone())
+                    .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
+                #ident(#(#field_idents),*)
+            },
+        };
+        quote! {
             match { #call } {
                 ::std::result::Result::Ok(value) => ::serde_json::to_value(value)
                     .map_err(|_| ::rattlekit::ipc::InvokeError::Backend),
@@ -255,6 +343,19 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
                     },
                 ),
             }
+        }
+    };
+
+    Ok(quote! {
+        #(#attrs)*
+        #vis fn #ident(#inputs) #output #block
+
+        // The IPC wrapper: reserved name, so the user's function keeps its own.
+        #[doc(hidden)]
+        #vis fn #wrapper_ident(
+            invoke: ::rattlekit::ipc::Invoke,
+        ) -> ::rattlekit::ipc::InvokeResponse {
+            #body
         }
     })
 }
@@ -451,8 +552,11 @@ fn expand_handler(input: TokenStream2) -> syn::Result<TokenStream2> {
                 format!("duplicate command `{name}`"),
             ));
         }
+        // `#[command]` emits the wrapper as `__cmd__<name>` next to the function.
+        let mut target_path = path.clone();
+        target_path.segments.last_mut().unwrap().ident = format_ident!("__cmd__{name}");
         arms.push(quote! {
-            #name => #path(invoke),
+            #name => #target_path(invoke),
         });
     }
 
@@ -487,8 +591,8 @@ mod command_tests {
         let output = expand("fn add(a: u32, b: u32) -> Result<u32, String> { Ok(a + b) }");
         assert!(output.contains("struct __RattleKitaddArgs"), "{output}");
         assert!(output.contains("a : u32 , b : u32"));
-        assert!(output.contains("fn add_impl"));
-        assert!(output.contains("fn add (invoke"));
+        assert!(output.contains("fn add (a : u32 , b : u32)"), "{output}");
+        assert!(output.contains("fn __cmd__add (invoke"), "{output}");
     }
 
     #[test]
@@ -500,14 +604,54 @@ mod command_tests {
     #[test]
     fn no_arg_command_ignores_the_payload() {
         let output = expand("fn ping() -> Result<String, String> { Ok(String::new()) }");
-        assert!(output.contains("ping_impl ()"));
+        assert!(output.contains("ping ()"), "{output}");
     }
 
     #[test]
-    fn visibility_is_kept_on_the_impl() {
+    fn visibility_is_kept_on_both_functions() {
         let output = expand("pub fn add(a: u32) -> Result<u32, String> { Ok(a) }");
-        assert!(output.contains("pub fn add_impl"), "{output}");
-        assert!(output.contains("pub fn add (invoke"), "{output}");
+        assert!(output.contains("pub fn add (a : u32)"), "{output}");
+        assert!(output.contains("pub fn __cmd__add (invoke"), "{output}");
+    }
+
+    #[test]
+    fn payload_shape_can_be_overridden() {
+        let output = expand_with(
+            r#"payload = "object""#,
+            "fn inc(n: u32) -> Result<u32, String> { Ok(n + 1) }",
+        );
+        assert!(output.contains("struct __RattleKitincArgs"), "{output}");
+        assert!(output.contains("__cmd__inc (invoke"), "{output}");
+    }
+
+    #[test]
+    fn payload_override_must_match_the_argument_count() {
+        for (attr, source) in [
+            (
+                r#"payload = "object""#,
+                "fn f() -> Result<(), String> { Ok(()) }",
+            ),
+            (
+                r#"payload = "arg""#,
+                "fn f(a: u32, b: u32) -> Result<(), String> { Ok(()) }",
+            ),
+            (
+                r#"payload = "list""#,
+                "fn f(a: u32) -> Result<(), String> { Ok(()) }",
+            ),
+        ] {
+            assert!(try_expand(attr, source).is_err(), "{attr} on {source}");
+        }
+    }
+
+    #[test]
+    fn raw_passes_the_invoke_through() {
+        let output = expand_with(
+            "raw",
+            "fn peek(invoke: Invoke) -> Result<(), String> { Ok(()) }",
+        );
+        assert!(output.contains("peek (invoke)"), "{output}");
+        assert!(!output.contains("from_value"), "{output}");
     }
 
     #[test]
