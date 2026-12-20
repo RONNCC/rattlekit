@@ -300,7 +300,9 @@ impl App {
                         }
                     }
                     None => {
-                        eprintln!("rattlekit: no webview for window {window:?}, ipc response dropped")
+                        eprintln!(
+                            "rattlekit: no webview for window {window:?}, ipc response dropped"
+                        )
                     }
                 }
             }

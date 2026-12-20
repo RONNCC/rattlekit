@@ -171,11 +171,32 @@ impl Config {
         Ok(config)
     }
 
-    /// Reject empty or placeholder identifiers.
+    /// Reject empty or placeholder identifiers, and windows the runtime
+    /// cannot honor: a zero size (the schema says `exclusiveMinimum: 0`),
+    /// or only one of `minWidth`/`minHeight` (the runtime applies the
+    /// minimum only when both are set).
     pub fn validate(&self) -> Result<(), ConfigError> {
         let id = self.identifier.trim();
         if id.is_empty() || id == DEFAULT_IDENTIFIER {
             return Err(ConfigError::InvalidIdentifier(self.identifier.clone()));
+        }
+        for window in &self.app.windows {
+            let label = &window.label;
+            if window.width == 0 || window.height == 0 {
+                return Err(ConfigError::InvalidWindow(format!(
+                    "{label:?}: width and height must be greater than 0"
+                )));
+            }
+            if window.min_width == Some(0) || window.min_height == Some(0) {
+                return Err(ConfigError::InvalidWindow(format!(
+                    "{label:?}: minWidth and minHeight must be greater than 0"
+                )));
+            }
+            if window.min_width.is_some() != window.min_height.is_some() {
+                return Err(ConfigError::InvalidWindow(format!(
+                    "{label:?}: minWidth and minHeight must be set together"
+                )));
+            }
         }
         Ok(())
     }
@@ -250,6 +271,30 @@ mod tests {
                 c.validate(),
                 Err(ConfigError::InvalidIdentifier(_))
             ));
+        }
+    }
+
+    #[test]
+    fn window_validation() {
+        fn with(window: &str) -> Config {
+            serde_json::from_str(&format!(
+                r#"{{"productName": "a", "version": "0", "identifier": "com.a.b",
+                    "app": {{"windows": [{window}]}}}}"#
+            ))
+            .unwrap()
+        }
+        assert!(with(r#"{"label": "main"}"#).validate().is_ok());
+        for bad in [
+            r#"{"label": "main", "width": 0}"#,
+            r#"{"label": "main", "height": 0}"#,
+            r#"{"label": "main", "minWidth": 0, "minHeight": 10}"#,
+            r#"{"label": "main", "minWidth": 10}"#,
+            r#"{"label": "main", "minHeight": 10}"#,
+        ] {
+            assert!(
+                matches!(with(bad).validate(), Err(ConfigError::InvalidWindow(_))),
+                "{bad}"
+            );
         }
     }
 

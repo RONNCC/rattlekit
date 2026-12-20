@@ -160,6 +160,14 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
             "#[rattlekit::command] functions cannot be async",
         ));
     }
+    // The impl is rebuilt as a safe fn, so an `unsafe fn` would silently
+    // lose its contract (or fail with E0133 in the body).
+    if let Some(unsafety) = func.sig.unsafety {
+        return Err(syn::Error::new_spanned(
+            unsafety,
+            "#[rattlekit::command] functions cannot be unsafe",
+        ));
+    }
     if !func.sig.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &func.sig.generics,
@@ -372,8 +380,11 @@ fn capabilities(config_path: &Path, config: &Config) -> syn::Result<TokenStream2
                 format!("capability {key} is referenced twice"),
             ));
         }
-        // `capability_file` is relative to the config dir.
-        let path = config_dir.join(&file);
+        // Same layout as the runtime's default capabilities dir:
+        // `<config dir>/capabilities/<file without the prefix>`.
+        let path = config_dir
+            .join("capabilities")
+            .join(file.strip_prefix("capabilities/").unwrap_or(&file));
         let text = std::fs::read_to_string(&path).map_err(|err| {
             syn::Error::new(
                 Span::call_site(),
@@ -391,11 +402,12 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::R
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        // Dotfiles (.DS_Store and friends) and sourcemaps are build noise.
-        if name.starts_with('.') || name.ends_with(".map") {
+        let meta = std::fs::symlink_metadata(&path)?;
+        // Dotfiles (.DS_Store and friends) and sourcemaps are build noise;
+        // only files, so a real dir like `.well-known/` is still embedded.
+        if meta.is_file() && (name.starts_with('.') || name.ends_with(".map")) {
             continue;
         }
-        let meta = std::fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
             println!("cargo:warning=skipping symlink {}", path.display());
         } else if meta.is_dir() {
@@ -518,6 +530,17 @@ mod command_tests {
             "{output}"
         );
         assert!(!output.contains("type_name"), "{output}");
+    }
+
+    #[test]
+    fn unsafe_and_async_are_rejected() {
+        for source in [
+            "unsafe fn f() -> Result<(), String> { Ok(()) }",
+            "async fn f() -> Result<(), String> { Ok(()) }",
+        ] {
+            let err = try_expand("", source).unwrap_err().to_string();
+            assert!(err.contains("cannot be"), "{err}");
+        }
     }
 
     #[test]
