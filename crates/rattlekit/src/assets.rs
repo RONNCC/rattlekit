@@ -232,7 +232,13 @@ fn sanitize_path(path: &str) -> Option<String> {
         return Some("index.html".to_string());
     }
     let rel = decoded.strip_prefix('/')?;
-    if rel.is_empty() || rel.ends_with('/') {
+    if rel.is_empty() {
+        return Some("index.html".to_string());
+    }
+    // A trailing slash means a directory: serve index.html. `/api/...` is
+    // reserved for backend calls (see `serve`), so it is never rewritten: it
+    // 404s like `/api` and `/api/x` instead of serving the SPA.
+    if rel.ends_with('/') && !rel.starts_with("api/") {
         return Some("index.html".to_string());
     }
     // An empty segment (`//a`, `a//b`) means the path is not a plain relative
@@ -451,6 +457,9 @@ mod tests {
         // `/api/...` is reserved for backend calls: a miss is a real 404.
         assert_eq!(get("/api/notes").status, 404);
         assert_eq!(get("/api").status, 404);
+        // A trailing slash used to rewrite to index.html before the check.
+        assert_eq!(get("/api/").status, 404);
+        assert_eq!(get("/api/notes/").status, 404);
         assert_eq!(get("/settings").text(), "<html>index</html>");
     }
 

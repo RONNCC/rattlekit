@@ -20,6 +20,9 @@ pub type SetupHook = Arc<dyn Fn(&AppHandle) + Send + Sync>;
 #[cfg(feature = "wry")]
 pub type ExitHook = Arc<dyn Fn(&Manager) + Send + Sync>;
 
+/// One deferred [`Builder::manage`] insert into the final manager.
+type StateInsert = Box<dyn FnOnce(&Manager) + Send + Sync>;
+
 /// Assembles an [`App`] from a [`Context`], an invoke handler, state and an
 /// asset source.
 #[derive(Default)]
@@ -27,6 +30,9 @@ pub struct Builder {
     invoke_handler: Option<Box<dyn CommandHandler + Send + Sync>>,
     asset_resolver: Option<AssetResolver>,
     manager: Manager,
+    /// State from [`Builder::manage`], inserted into `manager` in `build` so a
+    /// later [`Builder::manager`] cannot drop it.
+    pending_state: Vec<StateInsert>,
     capabilities_dir: Option<std::path::PathBuf>,
     workers: Option<usize>,
     /// Exit hooks, run in registration order after the worker drain.
@@ -53,8 +59,13 @@ impl Builder {
 
     /// Makes `value` available to commands through
     /// [`Manager::state`](crate::Manager::state), keyed by its type.
-    pub fn manage<T: Send + Sync + 'static>(self, value: T) -> Self {
-        self.manager.add_state(value);
+    ///
+    /// The value is inserted when the app is built, into whatever manager
+    /// [`Builder::manager`] selected, so the call order of the two does not
+    /// matter.
+    pub fn manage<T: Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.pending_state
+            .push(Box::new(move |manager: &Manager| manager.add_state(value)));
         self
     }
 
@@ -176,6 +187,10 @@ impl Builder {
                 ))
             }
         };
+        // After the manager is final: `manage` before `manager` must survive.
+        for insert in self.pending_state {
+            insert(&self.manager);
+        }
         let app = App::new(
             context,
             self.invoke_handler.unwrap_or_else(|| Box::new(deny_all)),
@@ -294,6 +309,26 @@ mod tests {
         assert!(build(r#"[{"label":"main","url":"../secret.html"}]"#).is_err());
         assert!(build(r#"[{"label":"main","url":"/index.html"}]"#).is_err());
         assert!(build(r#"[{"label":"main","url":"a//b.html"}]"#).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn manage_before_manager_keeps_both() {
+        // `manager` used to replace the builder's manager and drop earlier
+        // `manage` values; now the values are inserted at build time.
+        let dir = capabilities_dir("manage");
+        let shared = Manager::new();
+        shared.add_state(7u32);
+        let app = Builder::new()
+            .manage("early")
+            .manager(shared)
+            .manage(1u64)
+            .capabilities_dir(&dir)
+            .build(context())
+            .unwrap();
+        assert_eq!(*app.manager().state::<&str>(), "early");
+        assert_eq!(*app.manager().state::<u32>(), 7);
+        assert_eq!(*app.manager().state::<u64>(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

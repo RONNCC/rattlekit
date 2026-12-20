@@ -5,6 +5,7 @@
 //! return [`AbiError::Unsupported`], so the workspace builds without a backend.
 
 use std::ffi::{c_char, c_int, c_void};
+#[cfg(all(target_os = "linux", feature = "backend"))]
 use std::sync::OnceLock;
 
 /// ABI version this host is built against (`RATTLEKIT_ABI_VERSION` in abi/rattlekit.h).
@@ -38,14 +39,26 @@ pub enum AbiError {
 
 /// Receiver for events the backend emits towards the webview.
 type EventSink = Box<dyn Fn(&str, &[u8]) + Send + Sync>;
+type SharedEventSink = std::sync::Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
 
-static EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
+static EVENT_SINK: std::sync::RwLock<Option<SharedEventSink>> = std::sync::RwLock::new(None);
 
-/// Installs the event sink the host's `emit` callback forwards to.
-///
-/// Only the first sink is kept; later calls are ignored.
+/// Installs the event sink the host's `emit` callback forwards to,
+/// replacing any earlier one: a process that runs a second app must not
+/// keep forwarding to the first one's sink.
 pub fn set_event_sink(sink: EventSink) {
-    let _ = EVENT_SINK.set(sink);
+    *EVENT_SINK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::sync::Arc::from(sink));
+}
+
+/// The current sink, cloned out so no lock is held while it runs.
+#[cfg_attr(not(all(target_os = "linux", feature = "backend")), allow(dead_code))]
+fn event_sink() -> Option<SharedEventSink> {
+    EVENT_SINK
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 #[cfg(all(target_os = "linux", feature = "backend"))]
@@ -103,15 +116,20 @@ unsafe extern "C" fn host_emit(
     let Ok(event) = std::str::from_utf8(event) else {
         return RATTLEKIT_ERR;
     };
-    if let Some(sink) = EVENT_SINK.get() {
+    let sink = event_sink();
+    let handled = sink.is_some();
+    if let Some(sink) = sink {
         sink(event, payload);
     }
     // Also reach the webview when the app runtime installed an emitter. The
     // header promises 0 on success, so a webview failure is reported, not
     // swallowed; invalid JSON still delivers as null but is not an error.
+    // With no emitter there is nothing more to deliver: the sink handled the
+    // event, so that is a success, not a failure a backend would treat as fatal.
     let payload = serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
     match crate::event::emit_to_frontend(event, payload) {
         Ok(()) => RATTLEKIT_OK,
+        Err(Error::Ipc(_)) if handled && crate::event::emitter().is_none() => RATTLEKIT_OK,
         Err(_) => RATTLEKIT_ERR,
     }
 }
@@ -312,6 +330,27 @@ mod tests {
                 capacity: 4
             })
         );
+    }
+
+    #[test]
+    fn a_second_sink_replaces_the_first() {
+        // EVENT_SINK is process-wide and other tests share it, so this
+        // asserts the routing (a later install wins), not an exact count.
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first = std::sync::Arc::clone(&hits);
+        set_event_sink(Box::new(move |_: &str, _: &[u8]| {
+            first.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        event_sink().unwrap()("first", b"");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let second = std::sync::Arc::clone(&hits);
+        set_event_sink(Box::new(move |_: &str, _: &[u8]| {
+            second.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
+        }));
+        event_sink().unwrap()("second", b"");
+        // The replacement ran, not the first sink.
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 11);
     }
 
     #[test]

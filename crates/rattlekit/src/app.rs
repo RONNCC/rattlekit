@@ -385,6 +385,7 @@ impl App {
             handle: window_handle,
             windows: Arc::clone(&window_ids),
             webviews: Arc::clone(&webviews),
+            page_tokens: Arc::clone(&page_tokens),
             webview_factory: Arc::clone(&webview_attrs),
         });
         // Setup hooks see the same handle commands get. No window exists yet,
@@ -470,6 +471,8 @@ pub struct AppHandle {
     handle: RuntimeHandle,
     windows: Arc<Mutex<HashMap<String, WindowId>>>,
     webviews: Arc<Mutex<HashMap<String, WebviewId>>>,
+    /// Window label -> the token its page was initialized with.
+    page_tokens: Arc<Mutex<HashMap<String, String>>>,
     webview_factory: WebviewFactory,
 }
 
@@ -481,17 +484,19 @@ impl AppHandle {
         handle: RuntimeHandle,
         windows: Arc<Mutex<HashMap<String, WindowId>>>,
         webviews: Arc<Mutex<HashMap<String, WebviewId>>>,
+        page_tokens: Arc<Mutex<HashMap<String, String>>>,
         webview_factory: WebviewFactory,
     ) -> Self {
         Self {
             handle,
             windows,
             webviews,
+            page_tokens,
             webview_factory,
         }
     }
 
-    /// Creates a window `label` from `config`, with its webview, and returns
+    /// Creates the window `config` describes, with its webview, and returns
     /// the window id.
     ///
     /// The runtime creates both on its loop thread, so this returns once
@@ -500,9 +505,14 @@ impl AppHandle {
     /// otherwise.
     pub fn create_window(
         &self,
-        label: &str,
         config: &rattlekit_config::config::WindowConfig,
     ) -> Result<WindowId, Error> {
+        // The one label: the factory keys the page token and the bridge's
+        // window name off it, so the maps must too.
+        let label = &config.label;
+        if lock_or_recover(&self.windows).contains_key(label) {
+            return Err(Error::Runtime(format!("window {label:?} already exists")));
+        }
         let id = self.handle.create_window(
             WindowAttributes::default()
                 .with_label(label)
@@ -521,9 +531,14 @@ impl AppHandle {
                 Ok(id)
             }
             Err(error) => {
-                // Do not leave a bare native window behind.
+                // Do not leave a bare native window behind, and drop only
+                // this window's entries: a concurrent create may have
+                // replaced the label already.
                 let _ = self.handle.close_window(id);
-                lock_or_recover(&self.windows).remove(label);
+                let mut windows = lock_or_recover(&self.windows);
+                if windows.get(label) == Some(&id) {
+                    windows.remove(label);
+                }
                 Err(Error::from(error))
             }
         }
@@ -551,10 +566,14 @@ impl AppHandle {
     pub fn close(&self, label: &str) -> Result<(), Error> {
         // Forgot before the close, under one lock, so a concurrent
         // `create_window` cannot reinsert the label and then lose it when
-        // the runtime prunes the closed window.
+        // the runtime prunes the closed window: its entries are already
+        // gone here, and the runtime's prune-by-label finds nothing new.
         let id = lock_or_recover(&self.windows)
             .remove(label)
             .ok_or_else(|| Error::Runtime(format!("unknown window {label:?}")))?;
+        // The webview and its token die with the window.
+        lock_or_recover(&self.webviews).remove(label);
+        lock_or_recover(&self.page_tokens).remove(label);
         match self.handle.close_window(id) {
             // The runtime already dropped it (a concurrent close): done.
             Err(RuntimeError::Window(_)) => Ok(()),
@@ -692,6 +711,12 @@ pub(crate) fn validate_window_url(url: &str) -> Result<(), String> {
         };
     }
     let path = url.split(['?', '#']).next().unwrap_or(url);
+    // Decode first: the asset server does, so `a/%2e%2e/b.html` must be
+    // refused here rather than 404 into a blank window at request time.
+    let Ok(decoded) = percent_encoding::percent_decode_str(path).decode_utf8() else {
+        return Err("url is not valid UTF-8 percent-encoded".into());
+    };
+    let path = decoded.as_ref();
     if path.contains(['\\', '\0']) {
         return Err("url must not contain a backslash or NUL".into());
     }
@@ -750,7 +775,17 @@ fn page_token() -> String {
 /// must be present and equal: a missing token never matches, and a page
 /// without a token accepts nothing.
 fn token_matches(expected: Option<&str>, sent: Option<&str>) -> bool {
-    matches!((expected, sent), (Some(expected), Some(sent)) if expected == sent)
+    let (Some(expected), Some(sent)) = (expected, sent) else {
+        return false;
+    };
+    // The token is a secret: compare every byte, whatever the length or the
+    // first mismatch, so timing leaks neither.
+    let (expected, sent) = (expected.as_bytes(), sent.as_bytes());
+    let diff = expected
+        .iter()
+        .zip(sent)
+        .fold(0u8, |diff, (a, b)| diff | (a ^ b));
+    (expected.len() == sent.len()) & (diff == 0)
 }
 
 /// The initialization script that tells the bridge which window it runs in
@@ -760,8 +795,8 @@ fn window_script(label: &str, token: &str) -> String {
     format!(
         "window.__RATTLEKIT_WINDOW__ = {{ label: {} }};\n\
          window.__RATTLEKIT_TOKEN__ = {};",
-        serde_json::Value::String(label.to_string()),
-        serde_json::Value::String(token.to_string())
+        ipc::js_str(label),
+        ipc::js_str(token)
     )
 }
 
@@ -1002,6 +1037,7 @@ mod tests {
             handle: RuntimeHandle::new(Arc::new(NoopBackend)),
             windows: Arc::new(Mutex::new(windows)),
             webviews: Arc::new(Mutex::new(HashMap::new())),
+            page_tokens: Arc::new(Mutex::new(HashMap::new())),
             webview_factory: test_factory(),
         }
     }
@@ -1015,7 +1051,7 @@ mod tests {
             label: "settings".into(),
             ..WindowConfig::default()
         };
-        handle.create_window("settings", &window).expect("create");
+        handle.create_window(&window).expect("create");
         // Both maps describe the window, so the bridge and IPC reach it.
         assert!(handle
             .windows
@@ -1027,6 +1063,9 @@ mod tests {
             .lock()
             .expect("webviews")
             .contains_key("settings"));
+        // One label per window: a second create is refused, and nothing is
+        // created for it.
+        assert!(handle.create_window(&window).is_err());
         // The factory yields the attributes a webview needs: the bridge
         // script and the custom protocol.
         let attrs = (handle.webview_factory)(&window);
@@ -1055,6 +1094,24 @@ mod tests {
 
     #[test]
     #[cfg(feature = "wry")]
+    fn closing_a_window_drops_its_token() {
+        let handle = app_handle(HashMap::from([("main".to_string(), WindowId(0))]));
+        handle
+            .page_tokens
+            .lock()
+            .expect("tokens")
+            .insert("main".into(), "token".into());
+        handle.close("main").expect("close");
+        // A closed page's token can never match again.
+        assert!(!handle
+            .page_tokens
+            .lock()
+            .expect("tokens")
+            .contains_key("main"));
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
     fn poisoned_window_map_is_recovered() {
         let windows = Arc::new(Mutex::new(HashMap::from([(
             "main".to_string(),
@@ -1071,6 +1128,7 @@ mod tests {
             handle: RuntimeHandle::new(Arc::new(NoopBackend)),
             windows,
             webviews: Arc::new(Mutex::new(HashMap::new())),
+            page_tokens: Arc::new(Mutex::new(HashMap::new())),
             webview_factory: test_factory(),
         };
         assert!(handle.focus("main").is_ok());
@@ -1146,6 +1204,12 @@ mod tests {
             .expect("script shape");
         let token: serde_json::Value = serde_json::from_str(literal).expect("json literal");
         assert_eq!(token, serde_json::Value::String(r#"t"k\e"#.into()));
+        // The two line separators are legal raw in JSON but end a JS line
+        // inside a string, so they must be escaped.
+        let script = window_script("a\u{2028}b\u{2029}c", "t");
+        assert!(!script.contains('\u{2028}'), "{script}");
+        assert!(!script.contains('\u{2029}'), "{script}");
+        assert!(script.contains("a\\u2028b\\u2029c"), "{script}");
     }
 
     #[test]
@@ -1173,6 +1237,12 @@ mod tests {
         assert!(validate_window_url("settings.html").is_ok());
         assert!(validate_window_url("deep/page.html?v=1").is_ok());
         assert!(validate_window_url("http://localhost:5173/").is_ok());
+        // Encoded traversal is refused like the plain form.
+        assert!(validate_window_url("a/%2e%2e/b.html").is_err());
+        assert!(validate_window_url("%2e%2e/secret.html").is_err());
+        assert!(validate_window_url("a%2F..%2Fb.html").is_err());
+        // A space is fine once decoded.
+        assert!(validate_window_url("a%20b.html").is_ok());
         for bad in [
             "../secret.html",
             "a/../../b.html",

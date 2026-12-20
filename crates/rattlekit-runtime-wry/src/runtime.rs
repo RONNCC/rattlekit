@@ -560,12 +560,19 @@ fn run_loop(
                         .windows
                         .iter()
                         .find(|(_, entry)| entry.window.id() == window_id)
-                        .map(|(_, entry)| entry.label.clone());
+                        .map(|(id, entry)| {
+                            let views = entry
+                                .webviews
+                                .iter()
+                                .map(|(id, _)| *id)
+                                .collect::<Vec<u32>>();
+                            (*id, entry.label.clone(), views)
+                        });
                     state
                         .windows
                         .retain(|_, entry| entry.window.id() != window_id);
-                    if let Some(label) = closed {
-                        forget_window(&state, &label);
+                    if let Some((id, label, views)) = closed {
+                        forget_window(&state, id, &label, &views);
                     }
                     state.windows.len()
                 });
@@ -928,21 +935,39 @@ fn focus_window(id: u32, state: &mut MainState) -> Result<(), RuntimeError> {
 /// Closes window `id`; returns whether the event loop should exit. The
 /// webviews drop before the window because of `WindowState`'s field order.
 fn close_window(id: u32, state: &mut MainState) -> Result<bool, RuntimeError> {
-    let label = state.windows.get(&id).map(|entry| entry.label.clone());
+    let closed = state.windows.get(&id).map(|entry| {
+        let views = entry
+            .webviews
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<u32>>();
+        (entry.label.clone(), views)
+    });
     let exit = take_window(&mut state.windows, id)?;
-    if let Some(label) = label {
-        forget_window(state, &label);
+    if let Some((label, views)) = closed {
+        forget_window(state, id, &label, &views);
     }
     Ok(exit)
 }
 
-/// Drops `label` from the app's window and webview maps, when tracked.
-fn forget_window(state: &MainState, label: &str) {
-    if let Some(webviews) = &state.webviews {
-        lock_or_recover(webviews).remove(label);
-    }
+/// Drops `label` from the app's window and webview maps, but only entries
+/// that still describe the closed window `id` and its `webviews`: a window
+/// recreated under the same label in between keeps its fresh entries.
+fn forget_window(state: &MainState, id: u32, label: &str, webviews_closed: &[u32]) {
     if let Some(windows) = &state.window_labels {
-        lock_or_recover(windows).remove(label);
+        let mut windows = lock_or_recover(windows);
+        if windows.get(label) == Some(&WindowId(id)) {
+            windows.remove(label);
+        }
+    }
+    if let Some(webviews) = &state.webviews {
+        let mut webviews = lock_or_recover(webviews);
+        if webviews
+            .get(label)
+            .is_some_and(|view| webviews_closed.contains(&view.0))
+        {
+            webviews.remove(label);
+        }
     }
 }
 

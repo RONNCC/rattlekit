@@ -18,6 +18,12 @@ pub const WORKERS: usize = 2;
 /// a refused message is dropped and logged, never blocked on.
 pub const QUEUE_CAPACITY: usize = 1024;
 
+/// Most raw IPC bytes the worker queue holds. The slot count alone would let
+/// a hostile page keep `QUEUE_CAPACITY * MAX_MESSAGE_BYTES` (8 GiB) alive, so
+/// the queue is bounded by bytes as well: a message that would pass the
+/// budget is refused like a full queue.
+pub const QUEUE_BYTE_CAPACITY: usize = 64 * 1024 * 1024;
+
 /// One message from the frontend: `{id, command, payload, token}`.
 ///
 /// `token` is the per-page secret from the injected initialization script
@@ -71,11 +77,6 @@ pub type InvokeResponse = Result<Value, InvokeError>;
 pub enum InvokeError {
     #[error("command not found")]
     CommandNotFound,
-    /// Kept for tests and internal use: [`dispatch`] answers a denied command
-    /// with [`InvokeError::CommandNotFound`] so the frontend cannot probe the
-    /// allowlist.
-    #[error("command not allowed")]
-    Denied,
     #[error("backend error")]
     Backend,
     #[error("invalid payload: {0}")]
@@ -106,7 +107,6 @@ impl InvokeError {
     pub fn code(&self) -> &str {
         match self {
             Self::CommandNotFound => "command_not_found",
-            Self::Denied => "command_not_allowed",
             Self::Backend => "backend_error",
             Self::InvalidPayload(_) => "invalid_payload",
             Self::App { code, .. } => code,
@@ -439,6 +439,10 @@ pub struct WorkerPool {
     /// enqueues before them (and is drained) or is refused. A job queued
     /// behind a `Stop` would be dropped without a reply when workers exit.
     gate: Gate,
+    /// Raw IPC bytes queued or running, shared with every `SubmitHandle` and
+    /// given back by the worker that finishes a command (see
+    /// [`QUEUE_BYTE_CAPACITY`]).
+    queued_bytes: Arc<AtomicUsize>,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -446,7 +450,11 @@ type Job = Box<dyn FnOnce() + Send>;
 /// One message on a worker queue: run a job, or exit. `Stop` is queued behind
 /// the jobs already sent, so each worker drains them before it exits.
 enum Command {
-    Run(Job),
+    /// A job and the queue bytes it reserved, given back when it finishes.
+    Run {
+        job: Job,
+        bytes: usize,
+    },
     Stop,
 }
 type Deliver = dyn Fn(String, String) + Send + Sync;
@@ -459,11 +467,13 @@ impl WorkerPool {
         let (sender, receiver) = mpsc::sync_channel::<Command>(QUEUE_CAPACITY);
         let receiver = Arc::new(Mutex::new(receiver));
         let running = Arc::new(AtomicUsize::new(0));
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
         let gate = Gate(Arc::new(Mutex::new(Stopping { stopping: false })));
         let workers = (0..size.max(1))
             .map(|_| {
                 let receiver = Arc::clone(&receiver);
                 let finished = Arc::clone(&running);
+                let freed = Arc::clone(&queued_bytes);
                 thread::spawn(move || loop {
                     // The lock guard is a temporary of this statement, so it is
                     // dropped before the job runs: a job never holds the queue
@@ -476,7 +486,7 @@ impl WorkerPool {
                     match command {
                         // A panicking command must not kill its worker and
                         // permanently shrink the pool.
-                        Command::Run(job) => {
+                        Command::Run { job, bytes } => {
                             if let Err(payload) =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
                             {
@@ -488,6 +498,7 @@ impl WorkerPool {
                                 eprintln!("rattlekit: command panicked: {message}");
                             }
                             finished.fetch_sub(1, AtomicOrdering::SeqCst);
+                            freed.fetch_sub(bytes, AtomicOrdering::SeqCst);
                         }
                         Command::Stop => return,
                     }
@@ -500,6 +511,7 @@ impl WorkerPool {
             deliver: Arc::new(deliver),
             running,
             gate,
+            queued_bytes,
         }
     }
 
@@ -515,10 +527,12 @@ impl WorkerPool {
         match &self.sender {
             Some(sender) => enqueue(
                 sender,
-                Command::Run(Box::new(job)),
+                Box::new(job),
                 None,
                 &self.running,
                 &self.gate,
+                &self.queued_bytes,
+                0,
             ),
             None => false,
         }
@@ -541,14 +555,17 @@ impl WorkerPool {
         };
         let reply = Arc::clone(&self.deliver);
         let reply_window = window.clone();
+        let bytes = raw.len();
         enqueue(
             sender,
-            Command::Run(Box::new(move || {
+            Box::new(move || {
                 dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
-            })),
+            }),
             Some((id, &reply_window, &reply)),
             &self.running,
             &self.gate,
+            &self.queued_bytes,
+            bytes,
         )
     }
 
@@ -561,6 +578,7 @@ impl WorkerPool {
             deliver: Arc::clone(&self.deliver),
             running: Arc::clone(&self.running),
             gate: self.gate.clone(),
+            queued_bytes: Arc::clone(&self.queued_bytes),
         })
     }
 
@@ -686,6 +704,8 @@ pub struct SubmitHandle {
     running: Arc<AtomicUsize>,
     /// Shared with the pool: `dispatch` returns `false` once it stops.
     gate: Gate,
+    /// Shared with the pool: the byte budget of the queue.
+    queued_bytes: Arc<AtomicUsize>,
 }
 
 impl SubmitHandle {
@@ -704,14 +724,17 @@ impl SubmitHandle {
         let id = raw_id(&raw);
         let reply = Arc::clone(&self.deliver);
         let reply_window = window.clone();
+        let bytes = raw.len();
         enqueue(
             &self.sender,
-            Command::Run(Box::new(move || {
+            Box::new(move || {
                 dispatch_and_deliver(&*handler, &acl, &window, &raw, &deliver);
-            })),
+            }),
             Some((id, &reply_window, &reply)),
             &self.running,
             &self.gate,
+            &self.queued_bytes,
+            bytes,
         )
     }
 }
@@ -724,10 +747,12 @@ impl SubmitHandle {
 /// which is what the exit path waits on.
 fn enqueue(
     sender: &mpsc::SyncSender<Command>,
-    command: Command,
+    job: Job,
     reply: Option<(Option<u32>, &str, &Arc<Deliver>)>,
     running: &AtomicUsize,
     gate: &Gate,
+    queued_bytes: &AtomicUsize,
+    bytes: usize,
 ) -> bool {
     // Held across the check and the send: `stop` takes it before queueing the
     // Stops, so a command is either sent before them (and drained) or
@@ -739,33 +764,55 @@ fn enqueue(
     if locked.stopping {
         return false;
     }
+    // Reserve the bytes before sending: a worker gives them back when it
+    // finishes the command, so the queue never holds more than the budget.
+    let reserved = queued_bytes
+        .try_update(AtomicOrdering::SeqCst, AtomicOrdering::SeqCst, |held| {
+            held.checked_add(bytes)
+                .filter(|total| *total <= QUEUE_BYTE_CAPACITY)
+        })
+        .is_ok();
     running.fetch_add(1, AtomicOrdering::SeqCst);
-    let sent = match sender.try_send(command) {
-        Ok(()) => true,
-        Err(mpsc::TrySendError::Full(_)) => {
-            if let Some((id, window, deliver)) = reply {
-                eprintln!("rattlekit: worker queue full, answering busy for command {id:?}");
-                if let Some(id) = id {
-                    let response = Err(InvokeError::App {
-                        code: "busy".into(),
-                        message: "worker queue is full, try again".into(),
-                        data: Value::Null,
-                    });
-                    deliver(window.to_string(), format_response(id, &response));
-                }
-            } else {
-                eprintln!("rattlekit: worker queue full, dropping command");
+    // `Some` when the queue refused the message (full, or over the byte
+    // budget): the sender settles its promise with `busy`. A stopped or
+    // disconnected pool answers nothing, as before.
+    let refused = if reserved {
+        match sender.try_send(Command::Run { job, bytes }) {
+            Ok(()) => None,
+            Err(mpsc::TrySendError::Full(_)) => {
+                queued_bytes.fetch_sub(bytes, AtomicOrdering::SeqCst);
+                Some(())
             }
-            running.fetch_sub(1, AtomicOrdering::SeqCst);
-            false
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                queued_bytes.fetch_sub(bytes, AtomicOrdering::SeqCst);
+                None
+            }
         }
-        Err(mpsc::TrySendError::Disconnected(_)) => {
-            running.fetch_sub(1, AtomicOrdering::SeqCst);
-            false
-        }
+    } else {
+        Some(())
     };
+    if refused.is_some() || !reserved {
+        running.fetch_sub(1, AtomicOrdering::SeqCst);
+    }
     drop(locked);
-    sent
+    if refused.is_some() {
+        // Outside the gate: delivering a reply takes the webview lock and may
+        // run JS, and a re-entrant IPC callback must not deadlock on the gate.
+        if let Some((id, window, deliver)) = reply {
+            eprintln!("rattlekit: worker queue full, answering busy for command {id:?}");
+            if let Some(id) = id {
+                let response = Err(InvokeError::App {
+                    code: "busy".into(),
+                    message: "worker queue is full, try again".into(),
+                    data: Value::Null,
+                });
+                deliver(window.to_string(), format_response(id, &response));
+            }
+        } else {
+            eprintln!("rattlekit: worker queue full, dropping command");
+        }
+    }
+    reserved && refused.is_none()
 }
 
 #[cfg(test)]
@@ -899,8 +946,8 @@ mod tests {
             r#"window.__RATTLEKIT__.resolve(7, true, JSON.parse("{\"ok\":true}"))"#
         );
         assert_eq!(
-            format_response(7, &Err(InvokeError::Denied)),
-            r#"window.__RATTLEKIT__.resolve(7, false, JSON.parse("{\"code\":\"command_not_allowed\",\"error\":\"command not allowed\"}"))"#
+            format_response(7, &Err(InvokeError::CommandNotFound)),
+            r#"window.__RATTLEKIT__.resolve(7, false, JSON.parse("{\"code\":\"command_not_found\",\"error\":\"command not found\"}"))"#
         );
     }
 
@@ -1309,6 +1356,49 @@ mod tests {
         pool.shutdown();
         assert_eq!(accepted, QUEUE_CAPACITY);
         assert!(!refused);
+    }
+
+    #[test]
+    fn enqueue_refuses_over_the_byte_budget() {
+        // A worker that never runs the job, so the reservation stays held.
+        let (sender, _receiver) = mpsc::sync_channel::<Command>(4);
+        let running = AtomicUsize::new(0);
+        let gate = Gate(Arc::new(Mutex::new(Stopping { stopping: false })));
+        let queued_bytes = AtomicUsize::new(0);
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let collected = Arc::clone(&replies);
+        let deliver: Arc<Deliver> = Arc::new(move |_: String, response: String| {
+            collected.lock().unwrap().push(response);
+        });
+        let reply_window = "main".to_string();
+
+        // Just under the budget fits; one more byte does not.
+        assert!(enqueue(
+            &sender,
+            Box::new(|| {}),
+            Some((Some(1), &reply_window, &deliver)),
+            &running,
+            &gate,
+            &queued_bytes,
+            QUEUE_BYTE_CAPACITY,
+        ));
+        assert!(!enqueue(
+            &sender,
+            Box::new(|| {}),
+            Some((Some(2), &reply_window, &deliver)),
+            &running,
+            &gate,
+            &queued_bytes,
+            1,
+        ));
+        // The refused message's promise was settled with `busy`, and only it.
+        let replies = replies.lock().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].contains("busy"), "{}", replies[0]);
+        assert_eq!(
+            queued_bytes.load(AtomicOrdering::SeqCst),
+            QUEUE_BYTE_CAPACITY
+        );
     }
 
     #[test]

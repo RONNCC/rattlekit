@@ -17,8 +17,6 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("ipc error: {0}")]
     Ipc(String),
-    #[error("asset error: {0}")]
-    Asset(String),
     #[error("no runtime available: build with the `wry` feature")]
     NoRuntime,
 }

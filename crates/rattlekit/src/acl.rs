@@ -26,6 +26,14 @@ struct Rule {
 
 impl Rule {
     fn new(cap: &Capability) -> Result<Self, Error> {
+        // An empty window list matches no window, so every command of the
+        // capability would be silently denied: reject it at load time.
+        if cap.windows.is_empty() {
+            return Err(Error::capability(format!(
+                "capability `{}` has no windows: add at least one window glob or \"*\"",
+                cap.identifier
+            )));
+        }
         let windows = cap
             .windows
             .iter()
@@ -197,6 +205,17 @@ mod tests {
         ]);
         assert!(!a.resolve("settings", "greet"));
         assert!(a.resolve("main", "greet"));
+    }
+
+    #[test]
+    fn empty_windows_is_an_error_at_load_time() {
+        // Matching no window would silently deny every command.
+        let err = Rule::new(&cap(&[], &[allow("greet")])).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("has no windows"), "{msg}");
+        assert!(msg.contains("test"), "{msg}");
+        // `"*"` still matches every window.
+        assert!(Rule::new(&cap(&["*"], &[allow("greet")])).is_ok());
     }
 
     #[test]
