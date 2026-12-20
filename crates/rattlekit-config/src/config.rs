@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn design_example_round_trips() {
         const EXAMPLE: &str = r#"{
-  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/main/schema/rattlekit.schema.json",
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/master/schema/rattlekit.schema.json",
   "productName": "my-app",
   "version": "0.0.1",
   "identifier": "com.example.myapp",

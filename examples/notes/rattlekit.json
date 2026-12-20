@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/main/schema/rattlekit.schema.json",
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/master/schema/rattlekit.schema.json",
   "productName": "Notes",
   "version": "0.0.1",
   "identifier": "com.rattlekit.notes",

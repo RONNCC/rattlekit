@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/RONNCC/rattlekit/main/schema/rattlekit.schema.json",
+  "$id": "https://raw.githubusercontent.com/RONNCC/rattlekit/master/schema/rattlekit.schema.json",
   "title": "rattlekit.json",
   "description": "RattleKit 0.0.1 app configuration. Strict JSON: unknown fields are rejected. The example in DESIGN.md validates against this schema.",
   "type": "object",
