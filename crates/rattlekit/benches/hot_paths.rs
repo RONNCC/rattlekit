@@ -47,7 +47,9 @@ fn bench_assets(c: &mut Criterion) {
     let resolver = AssetResolver::Embedded(assets);
     let config = config();
     let mut group = c.benchmark_group("assets");
-    group.measurement_time(Duration::from_secs(2));
+    group
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(20);
 
     for (label, path) in [
         ("index.html", "/"),
@@ -72,7 +74,9 @@ fn bench_assets(c: &mut Criterion) {
 
 fn bench_ipc(c: &mut Criterion) {
     let mut group = c.benchmark_group("ipc");
-    group.measurement_time(Duration::from_secs(2));
+    group
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(20);
 
     let raw =
         r#"{"id":42,"command":"echo","payload":{"message":"hello","n":7,"tags":["a","b","c"]}}"#;
@@ -110,7 +114,9 @@ fn bench_ipc_pool(c: &mut Criterion) {
     use std::sync::Arc;
 
     let mut group = c.benchmark_group("ipc pool");
-    group.measurement_time(Duration::from_secs(2));
+    group
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(20);
     let raw = r#"{"id":42,"command":"greet","payload":{"name":"bench"}}"#;
     // `secret` is allowed and denied in `acl_config`, so the deny wins.
     let denied = r#"{"id":43,"command":"secret","payload":null}"#;
@@ -209,7 +215,9 @@ fn bench_acl(c: &mut Criterion) {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let acl = Acl::from_config(&acl_config(), &dir).expect("acl");
     let mut group = c.benchmark_group("acl");
-    group.measurement_time(Duration::from_secs(2));
+    group
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(20);
     for (label, window, command) in [
         // `settings` matches the capability's `set*` window glob.
         ("allow hit", "settings", "greet"),
