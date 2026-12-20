@@ -38,10 +38,11 @@
     }
   };
 
-  // The host injects a script before this one setting the window's label;
-  // it is null when that script is absent (for example an older host).
+  // The host injects a script before this one setting the window's label and
+  // the page token; both are absent when that script is not (an older host).
   var windowLabel =
     (window.__RATTLEKIT_WINDOW__ && window.__RATTLEKIT_WINDOW__.label) || null;
+  var pageToken = window.__RATTLEKIT_TOKEN__ || null;
 
   window.rattlekit = {
     windowLabel: windowLabel,
@@ -67,11 +68,14 @@
           }, timeoutMs);
         }
         try {
-          var message = JSON.stringify({
+          var envelope = {
             id: id,
             command: command,
             payload: payload === undefined ? null : payload
-          });
+          };
+          // Only when the host injected one: an older host has no token.
+          if (pageToken !== null) envelope.token = pageToken;
+          var message = JSON.stringify(envelope);
           window.ipc.postMessage(message);
         } catch (e) {
           // A circular value, BigInt or a throwing postMessage: settle now,

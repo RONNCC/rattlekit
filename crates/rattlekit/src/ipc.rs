@@ -18,13 +18,19 @@ pub const WORKERS: usize = 2;
 /// a refused message is dropped and logged, never blocked on.
 pub const QUEUE_CAPACITY: usize = 1024;
 
-/// One message from the frontend: `{id, command, payload}`.
+/// One message from the frontend: `{id, command, payload, token}`.
+///
+/// `token` is the per-page secret from the injected initialization script
+/// (see [`token_matches`]). It is optional here so tests and benches can send
+/// bare envelopes; the app's IPC handler requires it for real pages.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invoke {
     id: u32,
     command: String,
     payload: Value,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 impl Invoke {
@@ -33,6 +39,7 @@ impl Invoke {
             id,
             command: command.into(),
             payload,
+            token: None,
         }
     }
 
@@ -46,6 +53,11 @@ impl Invoke {
 
     pub fn payload(&self) -> &Value {
         &self.payload
+    }
+
+    /// The page token the bridge sent, if any.
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
     }
 }
 
@@ -184,6 +196,27 @@ pub(crate) fn js_str(text: &str) -> String {
 /// payload, or inside a string) is not a member of the envelope and must not
 /// settle a promise.
 fn raw_id(raw: &str) -> Option<u32> {
+    let (start, end) = top_level_value(raw, "id")?;
+    raw[start..end].parse().ok()
+}
+
+/// The `token` of a raw message, decoded, without building the payload.
+/// `None` if it is missing or not a string.
+pub(crate) fn raw_token(raw: &str) -> Option<String> {
+    let (start, end) = top_level_value(raw, "token")?;
+    let value = &raw[start..end];
+    if !value.starts_with('"') {
+        return None;
+    }
+    serde_json::from_str(value).ok()
+}
+
+/// The byte range of the first top-level `field` value in `raw`, or `None` if
+/// the message is not an object or the field is absent.
+///
+/// A small scanner rather than a full parse: a nested key (inside the
+/// payload, or inside a string) is not a member of the envelope.
+fn top_level_value(raw: &str, field: &str) -> Option<(usize, usize)> {
     let bytes = raw.as_bytes();
     let mut i = skip_ws(bytes, 0);
     if bytes.get(i) != Some(&b'{') {
@@ -202,24 +235,20 @@ fn raw_id(raw: &str) -> Option<u32> {
             _ => return None,
         }
         let key_end = skip_string(bytes, i)?;
-        // serde decodes escapes, so `"\u0069d"` is the id field too.
-        let is_id = decode_key(&raw[i + 1..key_end - 1]).is_some_and(|key| key == "id");
+        // serde decodes escapes, so `"\u0069d"` is the `id` field too.
+        let is_field = decode_key(&raw[i + 1..key_end - 1]).is_some_and(|key| key == field);
         i = skip_ws(bytes, key_end);
         if bytes.get(i) != Some(&b':') {
             return None;
         }
         i = skip_ws(bytes, i + 1);
-        if is_id {
-            // First top-level `id` wins, even when its value is unusable.
-            let start = i;
-            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-                i += 1;
-            }
-            let id = raw[start..i].parse().ok()?;
-            let next = bytes.get(skip_ws(bytes, i));
-            return matches!(next, Some(b',' | b'}')).then_some(id);
+        let start = i;
+        let end = skip_value(bytes, i)?;
+        if is_field {
+            // First top-level occurrence wins, even when its value is unusable.
+            return Some((start, end));
         }
-        i = skip_value(bytes, i)?;
+        i = end;
     }
 }
 
@@ -825,6 +854,37 @@ mod tests {
             parse_invoke(r#"{"id":3,"command":"echo","payload":null,"extra":true}"#),
             None
         );
+    }
+
+    #[test]
+    fn token_is_optional_in_the_envelope() {
+        let bare = parse_invoke(r#"{"id":3,"command":"echo","payload":null}"#).unwrap();
+        assert_eq!(bare.token(), None);
+        let with =
+            parse_invoke(r#"{"id":3,"command":"echo","payload":null,"token":"ab"}"#).unwrap();
+        assert_eq!(with.token(), Some("ab"));
+        // A non-string token is a malformed envelope, not a missing one.
+        assert_eq!(
+            parse_invoke(r#"{"id":3,"command":"echo","payload":null,"token":7}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn raw_token_reads_only_the_envelope() {
+        assert_eq!(
+            raw_token(r#"{"id":1,"command":"c","payload":null,"token":"ab"}"#).as_deref(),
+            Some("ab")
+        );
+        // Escapes are decoded as serde would.
+        assert_eq!(raw_token(r#"{"token":"a\u0062"}"#).as_deref(), Some("ab"));
+        // A nested token (inside the payload, or a string) is not the envelope's.
+        assert_eq!(raw_token(r#"{"payload":{"token":"ab"}}"#), None);
+        assert_eq!(raw_token(r#"{"payload":"{\"token\":\"ab\"}"}"#), None);
+        // Missing, non-string, or not an object at all.
+        assert_eq!(raw_token(r#"{"id":1}"#), None);
+        assert_eq!(raw_token(r#"{"token":7}"#), None);
+        assert_eq!(raw_token("[]"), None);
     }
 
     #[test]

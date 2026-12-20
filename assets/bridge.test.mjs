@@ -8,12 +8,13 @@ import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
-function load({ label, captureTimers } = {}) {
+function load({ label, token, captureTimers } = {}) {
   const sent = [];
   const scheduled = [];
   const window = {
     ipc: { postMessage: (message) => sent.push(JSON.parse(message)) },
     __RATTLEKIT_WINDOW__: label === undefined ? undefined : { label },
+    __RATTLEKIT_TOKEN__: token,
   };
   const setTimeout = captureTimers
     ? (fn) => scheduled.push(fn)
@@ -121,4 +122,18 @@ test("a throwing listener does not stop the others", () => {
 test("windowLabel comes from the injected script, or null without it", () => {
   assert.equal(load({ label: "settings" }).rattlekit.windowLabel, "settings");
   assert.equal(load().rattlekit.windowLabel, null);
+});
+
+test("the page token is sent when the host injected one, and omitted without it", async () => {
+  const withToken = load({ token: "abc123" });
+  const reply = withToken.rattlekit.invoke("greet", null);
+  assert.equal(withToken.sent[0].token, "abc123");
+  withToken.host.resolve(withToken.sent[0].id, true, null);
+  await reply;
+
+  const withoutToken = load();
+  const bare = withoutToken.rattlekit.invoke("greet", null);
+  assert.equal("token" in withoutToken.sent[0], false);
+  withoutToken.host.resolve(withoutToken.sent[0].id, true, null);
+  await bare;
 });

@@ -68,6 +68,9 @@ impl Event {
 type EmitterFn = dyn Fn(&Event) -> Result<(), Error> + Send + Sync;
 type Emitter = Arc<EmitterFn>;
 
+// shortcut: one emitter per process, not per app. A second app in the same
+// process replaces it (see `set_emitter`); move it into `Manager` if
+// multi-app processes ever matter.
 static EMITTER: RwLock<Option<Emitter>> = RwLock::new(None);
 
 /// Installs the process-wide emitter, replacing any earlier one: a process

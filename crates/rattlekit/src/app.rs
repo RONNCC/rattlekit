@@ -8,7 +8,9 @@ use rattlekit_config::config::Config;
 
 use rattlekit_runtime::WebviewId;
 #[cfg(feature = "wry")]
-use rattlekit_runtime::{RuntimeError, RuntimeHandle, WindowAttributes, WindowId};
+use rattlekit_runtime::{
+    RuntimeError, RuntimeHandle, WebviewAttributes, WindowAttributes, WindowId,
+};
 
 use crate::acl::Acl;
 use crate::assets::{self, AssetResolver};
@@ -218,27 +220,17 @@ impl App {
         // are created.
         let window_ids: Arc<Mutex<HashMap<String, WindowId>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        // Window label -> the token its page was initialized with. The bridge
+        // must echo it on every invoke, so a frame that never ran the
+        // initialization script (which on Linux may be attributed to this
+        // window's URL) cannot forge a message. Kept next to the webview map.
+        let page_tokens: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let runtime = WryRuntime::new()
             .track_webviews(Arc::clone(&webviews))
             .track_windows(Arc::clone(&window_ids));
         let window_handle = runtime.handle();
         let wry = runtime.wry_handle();
-        // Registered before the loop starts, so a command dispatched from
-        // the first page load already finds it.
-        manager.add_state(AppHandle {
-            handle: window_handle,
-            windows: Arc::clone(&window_ids),
-        });
-        // Setup hooks see the same handle commands get. No window exists yet,
-        // so `AppHandle::create_window` from a hook is queued for the loop
-        // (the runtime doc for `on_setup` says so).
-        if !on_setup.is_empty() {
-            let app_handle = manager.state::<AppHandle>();
-            for hook in &on_setup {
-                hook(&app_handle);
-            }
-        }
 
         let assets_config = Arc::clone(&config);
         let assets_resolver = Arc::clone(&resolver);
@@ -322,6 +314,7 @@ impl App {
         // Kept for per-window URLs: the ipc handler below takes ownership.
         let dev_origin_for_url = dev_origin.clone();
         let dev_origin_for_ipc = dev_origin_for_url.clone();
+        let page_tokens_for_ipc = Arc::clone(&page_tokens);
         let ipc_handler = {
             let handler: Arc<dyn CommandHandler + Send + Sync> = handler;
             let acl = Arc::clone(&acl);
@@ -341,6 +334,19 @@ impl App {
                     );
                     return;
                 }
+                // The page must prove it ran the initialization script for
+                // this window: same opaque drop as a foreign origin.
+                let expected = lock_or_recover(&page_tokens_for_ipc)
+                    .get(&message.window)
+                    .cloned();
+                let sent = ipc::raw_token(&message.body);
+                if !token_matches(expected.as_deref(), sent.as_deref()) {
+                    eprintln!(
+                        "rattlekit: ipc message for window {:?} without its page token dropped",
+                        message.window
+                    );
+                    return;
+                }
                 let Some(pool) = &pool else {
                     return;
                 };
@@ -351,17 +357,45 @@ impl App {
         };
 
         // Every window gets the same bridge, IPC handler and protocol; only
-        // its URL and the label the bridge reports differ.
+        // its URL and the label the bridge reports differ. The handle keeps
+        // it too, so a window opened later gets the same webview.
         let initial_url = webview_url(dev_url.as_deref());
-        let webview_attrs =
-            move |window: &rattlekit_config::config::WindowConfig| WebviewAttributes {
-                url: window_url(window.url.as_deref(), dev_origin_for_url.as_deref())
-                    .unwrap_or_else(|| initial_url.clone()),
-                initialization_script: vec![window_script(&window.label), assets::BRIDGE_JS.into()],
-                ipc_handler: Some(ipc_handler.clone()),
-                custom_protocols: vec![protocol.clone()],
-                allowed_origins: allowed_origins.clone(),
-            };
+        let page_tokens_for_factory = Arc::clone(&page_tokens);
+        let webview_attrs: WebviewFactory =
+            Arc::new(move |window: &rattlekit_config::config::WindowConfig| {
+                let token = page_token();
+                lock_or_recover(&page_tokens_for_factory)
+                    .insert(window.label.clone(), token.clone());
+                WebviewAttributes {
+                    url: window_url(window.url.as_deref(), dev_origin_for_url.as_deref())
+                        .unwrap_or_else(|| initial_url.clone()),
+                    initialization_script: vec![
+                        window_script(&window.label, &token),
+                        assets::BRIDGE_JS.into(),
+                    ],
+                    ipc_handler: Some(ipc_handler.clone()),
+                    custom_protocols: vec![protocol.clone()],
+                    allowed_origins: allowed_origins.clone(),
+                }
+            });
+
+        // Registered before the loop starts, so a command dispatched from
+        // the first page load already finds it.
+        manager.add_state(AppHandle {
+            handle: window_handle,
+            windows: Arc::clone(&window_ids),
+            webviews: Arc::clone(&webviews),
+            webview_factory: Arc::clone(&webview_attrs),
+        });
+        // Setup hooks see the same handle commands get. No window exists yet,
+        // so `AppHandle::create_window` from a hook is queued for the loop
+        // (the runtime doc for `on_setup` says so).
+        if !on_setup.is_empty() {
+            let app_handle = manager.state::<AppHandle>();
+            for hook in &on_setup {
+                hook(&app_handle);
+            }
+        }
 
         // The exit path drains the pool (bounded) and then runs the exit
         // hooks in registration order, each with the app's state.
@@ -420,29 +454,48 @@ impl rattlekit_runtime::DrainWork for PoolDrain {
     }
 }
 
+/// Builds a window's webview attributes: its URL, the bridge, the IPC handler
+/// and the custom protocol. Shared by the configured windows and the ones
+/// opened later, so a window created from a hook or command has a webview.
+#[cfg(feature = "wry")]
+pub type WebviewFactory =
+    Arc<dyn Fn(&rattlekit_config::config::WindowConfig) -> WebviewAttributes + Send + Sync>;
+
 /// A handle to the running app's windows, managed for commands.
 ///
 /// Resolves window labels to runtime ids and forwards window operations to
-/// the runtime. Window creation stays with the app's `run`, so the maps here
-/// only ever describe windows that already exist.
+/// the runtime.
 #[cfg(feature = "wry")]
 pub struct AppHandle {
     handle: RuntimeHandle,
     windows: Arc<Mutex<HashMap<String, WindowId>>>,
+    webviews: Arc<Mutex<HashMap<String, WebviewId>>>,
+    webview_factory: WebviewFactory,
 }
 
 #[cfg(feature = "wry")]
 impl AppHandle {
-    /// A handle over the runtime and its window map. The app builds one for
+    /// A handle over the runtime and its maps. The app builds one for
     /// commands; tests build one to check window creation.
-    pub fn new(handle: RuntimeHandle, windows: Arc<Mutex<HashMap<String, WindowId>>>) -> Self {
-        Self { handle, windows }
+    pub fn new(
+        handle: RuntimeHandle,
+        windows: Arc<Mutex<HashMap<String, WindowId>>>,
+        webviews: Arc<Mutex<HashMap<String, WebviewId>>>,
+        webview_factory: WebviewFactory,
+    ) -> Self {
+        Self {
+            handle,
+            windows,
+            webviews,
+            webview_factory,
+        }
     }
 
-    /// Creates a window `label` from `config` and returns its id.
+    /// Creates a window `label` from `config`, with its webview, and returns
+    /// the window id.
     ///
-    /// The runtime creates the window on its loop thread, so this returns
-    /// once it is queued or created. Call it from the runtime's thread (a
+    /// The runtime creates both on its loop thread, so this returns once
+    /// they are queued or created. Call it from the runtime's thread (a
     /// command or the `run` callback): it blocks waiting for the loop
     /// otherwise.
     pub fn create_window(
@@ -459,7 +512,21 @@ impl AppHandle {
                 .with_min_size(config.min_width, config.min_height),
         )?;
         lock_or_recover(&self.windows).insert(label.to_string(), id);
-        Ok(id)
+        // A window without a webview has no bridge, no IPC and no protocol:
+        // create both, as the configured windows do.
+        let attrs = (self.webview_factory)(config);
+        match self.handle.create_webview(id, attrs) {
+            Ok(webview) => {
+                lock_or_recover(&self.webviews).insert(label.to_string(), webview);
+                Ok(id)
+            }
+            Err(error) => {
+                // Do not leave a bare native window behind.
+                let _ = self.handle.close_window(id);
+                lock_or_recover(&self.windows).remove(label);
+                Err(Error::from(error))
+            }
+        }
     }
 
     /// The window id of `label`, or an error naming the unknown label.
@@ -668,13 +735,33 @@ fn window_url(url: Option<&str>, dev_origin: Option<&str>) -> Option<String> {
 /// what the webview reports after the rewrite.
 const APP_ORIGIN: &str = "rattlekit://localhost";
 
-/// The initialization script that tells the bridge which window it runs in.
-/// The label is a JSON string literal, so a quote in it cannot break out of
-/// the script.
-fn window_script(label: &str) -> String {
+/// A fresh page token: 16 random bytes as hex. The bridge echoes it on every
+/// invoke, which a foreign frame that never ran the initialization script
+/// cannot know.
+fn page_token() -> String {
+    // The OS RNG, not a fast PRNG: the token is a security boundary, so it
+    // must be unpredictable, not merely unique.
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether a message's `sent` token is the `expected` one for its page. Both
+/// must be present and equal: a missing token never matches, and a page
+/// without a token accepts nothing.
+fn token_matches(expected: Option<&str>, sent: Option<&str>) -> bool {
+    matches!((expected, sent), (Some(expected), Some(sent)) if expected == sent)
+}
+
+/// The initialization script that tells the bridge which window it runs in
+/// and the token to send with every invoke. Both are JSON string literals, so
+/// a quote in either cannot break out of the script.
+fn window_script(label: &str, token: &str) -> String {
     format!(
-        "window.__RATTLEKIT_WINDOW__ = {{ label: {} }};",
-        serde_json::Value::String(label.to_string())
+        "window.__RATTLEKIT_WINDOW__ = {{ label: {} }};\n\
+         window.__RATTLEKIT_TOKEN__ = {};",
+        serde_json::Value::String(label.to_string()),
+        serde_json::Value::String(token.to_string())
     )
 }
 
@@ -886,11 +973,69 @@ mod tests {
     }
 
     #[cfg(feature = "wry")]
+    fn test_factory() -> WebviewFactory {
+        use rattlekit_runtime::{AssetRequest, AssetResponse, CustomProtocol};
+        Arc::new(
+            |window: &rattlekit_config::config::WindowConfig| WebviewAttributes {
+                url: "rattlekit://localhost/".into(),
+                initialization_script: vec![
+                    window_script(&window.label, "test-token"),
+                    assets::BRIDGE_JS.into(),
+                ],
+                ipc_handler: Some(Box::new(|_: rattlekit_runtime::IpcMessage| {})),
+                custom_protocols: vec![CustomProtocol {
+                    name: "rattlekit".into(),
+                    handler: Arc::new(|_: AssetRequest| AssetResponse {
+                        status: 404,
+                        headers: Vec::new(),
+                        body: std::borrow::Cow::Borrowed(&[]),
+                    }),
+                }],
+                allowed_origins: Vec::new(),
+            },
+        )
+    }
+
+    #[cfg(feature = "wry")]
     fn app_handle(windows: HashMap<String, WindowId>) -> AppHandle {
         AppHandle {
             handle: RuntimeHandle::new(Arc::new(NoopBackend)),
             windows: Arc::new(Mutex::new(windows)),
+            webviews: Arc::new(Mutex::new(HashMap::new())),
+            webview_factory: test_factory(),
         }
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
+    fn a_created_window_gets_its_webview() {
+        use rattlekit_config::config::WindowConfig;
+        let handle = app_handle(HashMap::new());
+        let window = WindowConfig {
+            label: "settings".into(),
+            ..WindowConfig::default()
+        };
+        handle.create_window("settings", &window).expect("create");
+        // Both maps describe the window, so the bridge and IPC reach it.
+        assert!(handle
+            .windows
+            .lock()
+            .expect("windows")
+            .contains_key("settings"));
+        assert!(handle
+            .webviews
+            .lock()
+            .expect("webviews")
+            .contains_key("settings"));
+        // The factory yields the attributes a webview needs: the bridge
+        // script and the custom protocol.
+        let attrs = (handle.webview_factory)(&window);
+        assert!(attrs
+            .initialization_script
+            .iter()
+            .any(|script| script.contains("__RATTLEKIT_WINDOW__")));
+        assert_eq!(attrs.custom_protocols.len(), 1);
+        assert_eq!(attrs.custom_protocols[0].name, "rattlekit");
     }
 
     #[test]
@@ -925,6 +1070,8 @@ mod tests {
         let handle = AppHandle {
             handle: RuntimeHandle::new(Arc::new(NoopBackend)),
             windows,
+            webviews: Arc::new(Mutex::new(HashMap::new())),
+            webview_factory: test_factory(),
         };
         assert!(handle.focus("main").is_ok());
     }
@@ -955,7 +1102,7 @@ mod tests {
             // What the app's per-window attribute builder computes.
             (
                 window_url(window.url.as_deref(), dev).unwrap_or_else(|| webview_url(dev)),
-                window_script(&window.label),
+                window_script(&window.label, "test-token"),
             )
         };
 
@@ -977,19 +1124,48 @@ mod tests {
     }
 
     #[test]
-    fn window_script_escapes_the_label() {
+    fn window_script_escapes_the_label_and_token() {
         assert_eq!(
-            window_script("main"),
-            "window.__RATTLEKIT_WINDOW__ = { label: \"main\" };"
+            window_script("main", "abc123"),
+            "window.__RATTLEKIT_WINDOW__ = { label: \"main\" };\n\
+             window.__RATTLEKIT_TOKEN__ = \"abc123\";"
         );
-        // A quote in the label stays inside the JSON string literal.
-        let script = window_script(r#"a"b\c"#);
-        let literal = script
+        // Quotes stay inside the JSON string literals.
+        let script = window_script(r#"a"b\c"#, r#"t"k\e"#);
+        let label_line = script.lines().next().expect("label line");
+        let literal = label_line
             .strip_prefix("window.__RATTLEKIT_WINDOW__ = { label: ")
             .and_then(|rest| rest.strip_suffix(" };"))
             .expect("script shape");
         let label: serde_json::Value = serde_json::from_str(literal).expect("json literal");
         assert_eq!(label, serde_json::Value::String(r#"a"b\c"#.into()));
+        let token_line = script.lines().nth(1).expect("token line");
+        let literal = token_line
+            .strip_prefix("window.__RATTLEKIT_TOKEN__ = ")
+            .and_then(|rest| rest.strip_suffix(";"))
+            .expect("script shape");
+        let token: serde_json::Value = serde_json::from_str(literal).expect("json literal");
+        assert_eq!(token, serde_json::Value::String(r#"t"k\e"#.into()));
+    }
+
+    #[test]
+    fn a_page_message_needs_its_own_token() {
+        // The right token is accepted, a wrong or missing one is not.
+        assert!(token_matches(Some("abc"), Some("abc")));
+        assert!(!token_matches(Some("abc"), Some("abd")));
+        assert!(!token_matches(Some("abc"), None));
+        // A page without a token accepts nothing, not even an empty token.
+        assert!(!token_matches(None, Some("")));
+        assert!(!token_matches(None, None));
+    }
+
+    #[test]
+    fn page_tokens_are_random_hex() {
+        let first = page_token();
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+        // 128 random bits: two tokens colliding would mean the RNG is fixed.
+        assert_ne!(first, page_token());
     }
 
     #[test]
