@@ -19,7 +19,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{FnArg, Path as CommandPath, ReturnType, Token, Type};
 
-/// Expands to a [`Context`] with the app configuration and embedded assets.
+/// Expands to a `rattler::Context` with the app configuration and embedded assets.
 ///
 /// The configuration comes from `RATTLER_CONFIG` when set, else
 /// `rattler.json` in `CARGO_MANIFEST_DIR`. Frontend assets are embedded from
@@ -45,8 +45,8 @@ pub fn generate_context(_input: TokenStream) -> TokenStream {
 /// Expands to an IPC dispatch closure over the given command paths.
 ///
 /// Each command is matched by the last segment of its path, e.g. `greet` for
-/// `commands::greet`. Command functions take an [`Invoke`] and return an
-/// [`InvokeResponse`].
+/// `commands::greet`. Command functions take a `rattler::ipc::Invoke` and return a
+/// `rattler::ipc::InvokeResponse`.
 ///
 /// ```ignore
 /// use rattler::ipc::{Invoke, InvokeResponse};
@@ -74,7 +74,7 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// The wrapper replaces the original function: it keeps the name, takes an
-/// [`Invoke`] and returns an [`InvokeResponse`], so `generate_handler![add]`
+/// `rattler::ipc::Invoke` and returns a `rattler::ipc::InvokeResponse`, so `generate_handler![add]`
 /// works unchanged. The original body stays available as `add_impl`, with
 /// the original signature and the same visibility as the original function.
 ///
@@ -90,13 +90,13 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 ///   `{"n": 3}`.
 ///
 /// A payload that does not deserialize returns
-/// [`InvokeError::InvalidPayload`] with the serde error.
+/// `rattler::ipc::InvokeError::InvalidPayload` with the serde error.
 ///
 /// # Errors
 ///
 /// The function must return `Result<T, E>` with `T: Serialize` and
 /// `E: Serialize + Display`. `Ok(value)` becomes the JSON value of `value`.
-/// `Err(err)` becomes [`InvokeError::App`] with `err.to_string()` as
+/// `Err(err)` becomes `rattler::ipc::InvokeError::App` with `err.to_string()` as
 /// `message`, the JSON value of `err` as `data` (null if it cannot be
 /// serialized), and as `code` either the short name of `E` (`Error` for both
 /// `a::Error` and `b::Error`) or, with `#[command(code = "...")]`, that

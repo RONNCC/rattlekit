@@ -360,7 +360,7 @@ pub fn dispatch<H: CommandHandler + ?Sized>(
 
 /// Runs commands on background threads so the UI thread never executes one.
 ///
-/// A command still reaches the app's shared state through [`Manager`], which
+/// A command still reaches the app's shared state through [`crate::Manager`], which
 /// is `Send + Sync` and captured by the handler. The response goes back
 /// through `deliver` as `(window label, response script)`, so the app can
 /// evaluate it in the webview of the window that sent the message.
