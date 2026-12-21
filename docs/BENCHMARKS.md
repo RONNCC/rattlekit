@@ -1,105 +1,118 @@
 # Benchmarks
 
-Artifact size, build time, startup and memory for RattleKit next to Tauri 2 and Electron.
-Measured 2026-12-18. Every cell lists where its number came from.
+Same-environment comparison of RattleKit, Tauri 2, and Electron using minimal equivalent apps
+(one window, one `greet` command, no plugins, shared UI in `bench/ui/`).
 
-| Metric | RattleKit 0.0.1 (`examples/instrument`) | Tauri 2 (minimal app) | Electron 38.8.6 (minimal app) |
-|---|---|---|---|
-| App | Instrument demo: 4 commands, live events, embedded UI | Static one-page HTML, no bundler | Same one-page HTML, `loadFile` |
-| Artifact size | **2,202,176 B (2.2 MB)** binary, `ls -l target/release/instrument-host` | **6,296,824 B (6.3 MB)** binary, `ls -l target/release/bench-tauri` (Linux arm64, `strip = true`) | **289 MB** package, `du -sh bench-electron-linux-arm64` (`@electron/packager`; 323 MB before pruning dev deps) |
-| Cold build time | **10.6 s** clean release build of the host (97 crates compiled, `cargo build --release`, `Finished in 10.57s`) | **35 s** clean release build (`cargo build --release` into an empty target dir, 254 crates compiled) | **38 s** dependency install (`npm install`: 291 MB `electron`) + **6 s** packaging (`@electron/packager`) |
-| Startup | **156 ms** to first frame (in-page `performance.now()` after double `requestAnimationFrame`, median of 3: 154/156/162), **366 ms** launch→first frame from outside, median of 5 | **82 ms** to window (median of 3: 79/82/112), `xdotool search --name Bench` under Xvfb | **123 ms** to window (median of 3: 109/123/160), same method under Xvfb |
-| RSS, 10 s after launch | **~71.5 MB** (`ps` RSS, median of 3: 71,472/71,472/71,696 kB) | **~150 MB** (median of 3: 150,336/151,976/152,076 kB) | **~566 MB** across the process tree (median of 3: 564,944/566,232/566,608 kB, 12–16 processes) |
+Every number below came from one run of [`bench/run.sh`](../bench/run.sh) in a single Linux
+container on commit `d38c841`. Cross-OS comparisons and unmeasured claims (including startup
+time and the old `cargo bench` micro-benchmarks) have been removed.
 
-### Same-OS check: Linux arm64 (2026-12-19)
+## Results (Linux aarch64, same container)
 
-The table above compares across OSes. Re-measured on one OS, in the same `rust:1-bookworm` container,
-RattleKit's Instrument example against a minimal Tauri 2 app, both under `Xvfb`:
+| Metric | RattleKit | Tauri 2 | Electron |
+| --- | --- | --- | --- |
+| Release binary / packaged app (bytes) | 1,840,216 | 6,362,360 | 292,444,695 |
+| Same, MB (10⁶) | 1.84 | 6.36 | 292.44 |
+| Clean release build, median (range) of 3 | 42.0 s (36.6–43.9) | 71.1 s (69.7–76.8) | 1.5 s (1.2–1.5) |
+| Crates compiled | 153 | 254 | none (prebuilt) |
+| Memory, process tree PSS, median (range) of 5 | 265.7 MiB (258.5–267.8) | 266.9 MiB (261.2–270.9) | 243.3 MiB (242.2–244.7) |
+| Processes | 3–3 | 3–3 | 6–6 |
 
-| Metric | RattleKit (Instrument) | Tauri 2 (minimal) |
-|---|---|---|
-| Host RSS, 10 s | 156 MB | 152 MB |
-| WebKit helpers (WebKitWebProcess + network) | +269 MB + 61 MB | +225 MB + 62 MB |
-| Whole tree | ~490 MB | ~442 MB |
-| Startup to window (`xdotool search --name`) | 98/99/102/98/118 ms | 82 ms (earlier run) |
-| Binary | 2.77 MB (`ls -l`) | 10.8 MB unstripped; 6.3 MB stripped |
+Per-run raw values:
 
-Reading: on the same OS and webview, memory is within ~10% of Tauri (both pay for WebKitGTK's content
-process), so the macOS-vs-Linux RSS comparison in the table above overstates the gap. The binary size
-and build time differences hold.
+- Build seconds: RattleKit `43.9, 36.6, 42.0`; Tauri 2 `71.1, 69.7, 76.8`; Electron `1.5, 1.2, 1.5`.
+- Memory PSS (MiB): RattleKit `265.7, 258.5, 267.8, 260.3, 267.7`; Tauri 2 `270.9, 266.9, 267.1, 261.2, 266.6`; Electron `244.7, 242.8, 244.0, 242.2, 243.3`.
+- Range overlap:
+  - Build time: **none**.
+  - Memory (PSS): **RattleKit / Tauri 2** overlap (marked unreliable; treat as parity).
 
-## How each number was produced
+### Where RattleKit loses
 
-RattleKit, on the host (macOS arm64, Apple M3 Max, 16 CPUs, 64 GB):
+- **Memory (PSS):** On Linux under Xvfb, both RattleKit (`265.7 MiB`) and Tauri 2 (`266.9 MiB`)
+  use **more** proportional set size memory than Electron (`243.3 MiB`). WebKitGTK's separate
+  web and network processes dominate both WebKit apps. (For context, naive summed RSS — which
+  double-counts shared pages — was higher for Electron at median `537.0 MiB` vs `439.8 MiB`
+  RattleKit and `435.3 MiB` Tauri 2; PSS is the fairer metric.)
+- **Incremental/packaging time vs Electron:** Electron does not compile Rust; packaging its
+  prebuilt Chromium binary took `1.5 s`, compared with `42.0 s` for a clean RattleKit release
+  build (and `71.1 s` for Tauri 2).
+- **Ecosystem parity:** This run compares stripped minimal binaries only. Tauri 2 includes a
+  broader plugin/tooling ecosystem not exercised by a one-command app.
+
+### Process breakdown (run 1, PSS in MiB)
+
+- **RattleKit** (3 processes): `bench-rattlekit` 79.3, `WebKitWebProcess` 157.1, `WebKitNetworkProcess` 29.3
+- **Tauri 2** (3 processes): `bench-tauri` 79.8, `WebKitWebProcess` 161.7, `WebKitNetworkProcess` 29.3
+- **Electron** (6 processes): `bench` 81.9, 62.7, 43.8, 26.5, 15.0, 15.0
+
+## Method
+
+- Apps live under [`bench/`](../bench/):
+  - [`bench/rattlekit`](../bench/rattlekit) — RattleKit app with `[profile.release] strip = true`.
+  - [`bench/tauri`](../bench/tauri) — Tauri 2.13.1 app with `custom-protocol` enabled and the same `[profile.release] strip = true`.
+  - [`bench/electron`](../bench/electron) — Electron 45.8.2 app packaged with `@electron/packager` 20.3.1.
+  - [`bench/ui`](../bench/ui) — shared frontend copied into Electron before packaging.
+- All builds and measurements run inside the container defined by [`bench/Dockerfile`](../bench/Dockerfile)
+  via [`bench/measure.py`](../bench/measure.py).
+- **Dependencies** are fetched before timing (`cargo fetch` for both Rust apps: `24.3 s` warm;
+  `npm ci` for Electron: `1.4 s` warm, plus an untimed Electron pre-build to cache the zip).
+- **Build times** are clean release builds (`cargo build --release --offline` with `-j4` into a
+  fresh target dir; `@electron/packager` into a fresh output dir). Runs are rotated/interleaved
+  across the three apps so background load hits them equally.
+- **Artifact size** is the stripped release binary for RattleKit and Tauri 2 (`stat`), and total
+  file bytes of the packaged app directory for Electron (excluding directory metadata).
+- **Memory** runs under `Xvfb :99 -screen 0 1280x800x24`. Each app gets one discarded warmup
+  launch (to populate WebKit/Chromium/font caches), then 5 interleaved measured launches.
+  Each launch waits until the app logs `BENCH_GREET world`, sleeps `10 s`, and sums `Pss` from
+  `/proc/<pid>/smaps_rollup` across all processes spawned since launch.
+
+## How to rerun
 
 ```sh
-cd examples/instrument/host
-RATTLEKIT_CONFIG=../rattlekit.json cargo build --release
-ls -l target/release/instrument-host
+bench/run.sh
 ```
 
-The binary embeds the UI. Startup and RSS were probed with an instrumented copy of the example
-(`/tmp`, the repo examples untouched): the frontend calls a `probe` command on load, and a `paint`
-command after two animation frames. RSS was read with `ps` 10 s after launch.
-
-The workspace builds clean in **9.7 s** (`CARGO_TARGET_DIR=/tmp/... cargo build --release`, 114 crates,
-`real 9.77`), producing a 1.3 MB `rattlekit` CLI binary.
-
-Tauri and Electron ran in Docker on the same machine (Linux arm64 containers, `rust:1-bookworm`,
-`node:22-bookworm-slim`). Tauri used `libwebkit2gtk-4.1-dev`; Electron used `@electron/packager`
-with the prebuilt Electron 38.8.6. Startup and RSS ran under `Xvfb` with `xdotool`.
+Environment overrides: `BASE=<image>`, `JOBS=4`, `BUILD_RUNS=3`, `MEMORY_RUNS=5`, `DOCKER_ARGS=...`.
+Outputs are written to `bench/out/results.md` and `bench/out/results.json`.
 
 ## Caveats
 
-- **RSS scope.** RattleKit's ~71 MB is the host process, checked on 2026-12-19 (`ps -axo pid,ppid,rss,comm` while
-  the app was up): WKWebView runs its content process inside the host process on this macOS version, so no
-  helper process was missed. Tauri's ~150 MB was likewise read from a single PID; Electron's ~566 MB sums
-  its process tree. A same-OS measurement of all three would be the fair comparison.
-- **Cross-OS comparison.** RattleKit runs natively on macOS (WKWebView). Tauri and Electron ran on Linux arm64
-  in containers (WebKitGTK 4.1, Chromium). Same machine and CPU class, different OS and webview.
-  Tauri and Electron binaries for macOS were not built here.
-- **Startup definitions differ.** RattleKit's 156 ms is first frame, measured in the page.
-  Tauri/Electron's window times come from `xdotool` seeing the window under a software X server.
-  These are not exactly the same event.
-- **Build time is cold-start dominated.** Both Rust builds pull the same crate graph from a warm local
-  registry, with no network download.
+- **Busy host during this run.** Other jobs shared the machine while measuring.
+  Host load at start was `20.73, 12.25, 10.68` (1/5/15 min). Container 1-minute load averages
+  recorded before → after each build:
+  - RattleKit: `#1 36.9 -> 38.3`, `#2 17.6 -> 14.6`, `#3 14.0 -> 20.2`
+  - Tauri 2: `#1 38.3 -> 27.3`, `#2 27.3 -> 17.6`, `#3 20.2 -> 26.9`
+  - Electron: `#1 27.3 -> 27.3`, `#2 17.6 -> 17.6`, `#3 14.6 -> 14.0`
+  Container 1-minute load averages before → after each memory run:
+  - RattleKit: `#1 21.0 -> 18.7`, `#2 11.2 -> 18.0`, `#3 20.6 -> 21.5`, `#4 18.3 -> 15.7`, `#5 8.6 -> 7.3`
+  - Tauri 2: `#1 18.7 -> 17.2`, `#2 14.1 -> 13.1`, `#3 21.5 -> 18.3`, `#4 15.7 -> 12.6`, `#5 11.0 -> 9.4`
+  - Electron: `#1 17.2 -> 14.1`, `#2 13.1 -> 11.2`, `#3 18.0 -> 20.6`, `#4 12.6 -> 11.0`, `#5 9.4 -> 8.6`
+  Interleaving spreads that load across all three apps, and build ranges did not overlap, but
+  re-running on an idle machine will give tighter timings.
+- **Linux/Xvfb only.** These numbers apply to Linux `aarch64` with WebKitGTK 2.50.6 and a
+  software X server. macOS (WKWebView) and Windows (WebView2) were not measured here.
+  (WebKit on macOS also uses separate XPC processes rather than running inside the host.)
+- **Electron `--no-sandbox`.** Required because the container runs as root.
+- **Startup time not measured.** This harness checks size, clean build time, and settled PSS
+  memory only.
+- **Hot-path micro-benchmarks omitted.** The previous `cargo bench -p rattlekit` table was
+  removed because `cargo bench` was not rerun for this update.
+- **Version mismatch between `wry` crates.** RattleKit pulled `wry v0.55.1`; Tauri 2.13.1
+  pulled `wry v0.58.2`.
 
-## Hot-path micro-benchmarks
+## Versions and machine
 
-`cargo bench -p rattlekit` runs `crates/rattlekit/benches/hot_paths.rs` (criterion). Host: macOS arm64 (Apple M3 Max), criterion release profile, 2026-12-18, sample 20, measurement 2 s. These measure the framework's per-request work, not the webview.
-
-| Path | Median |
-|---|---|
-| Embedded asset, `index.html` | 680 ns |
-| Embedded asset, 120 KB `main.js` | 533 ns |
-| Embedded asset, 2 MB `app.wasm` | 550 ns |
-| SPA fallback (extensionless miss) | 768 ns |
-| 404 | 430 ns |
-| Dev-dir miss (cached canonical root) | 7.09 µs |
-| IPC echo, small payload | 1.42 µs |
-| IPC echo, 500-item payload | 258 µs |
-| IPC malformed message | 484 ns |
-| ACL allow hit (glob window) | 43.8 ns |
-| ACL deny wins | 18.7 ns |
-| ACL miss (default deny) | 22.5 ns |
-| Worker-pool roundtrip, 4 concurrent, 2 workers | 11.1 µs |
-| Worker-pool roundtrip, 4 concurrent, 4 workers | 15.7 µs |
-| Worker-pool denied command (2 workers) | 7.92 µs |
-| Worker-pool 500-item payload (2 workers) | 144 µs |
-
-Reading:
-
-- Asset serving no longer depends on file size: bodies are borrowed (`Cow::Borrowed`) and lookups are a binary search over the table `generate_context!` already sorts (no lock, no allocation). Before that, a 2 MB asset cost 121 µs (a full copy per request) and a 120 KB one 2.0 µs; now both are ~0.5 µs, flat.
-- End-to-end invoke round trip (page `window.rattlekit.invoke` -> bridge -> host worker -> handler -> host -> page promise), measured 2026-12-19 on the Instrument example: **median 105 µs, min 105 µs, max 125 µs** per call. WKWebView clamps `performance.now()` to 1 ms, so each sample is 200 sequential awaits (each waiting for its reply) divided by 200, 30 samples. That is about 100x the in-host IPC cost (~1.4 µs): the webview's message hop and the JS event loop dominate, as they do in any webview app.
-- A dev-dir miss costs 10x an embedded miss because it still touches the filesystem; embedded misses are pure in-memory comparisons.
-- IPC cost scales with payload size (JSON parse + re-serialize), not with message count: a small message is ~1.4 µs, so a 60 fps UI exchanging hundreds of messages per second spends well under a millisecond per frame in the host.
-- ACL resolution is tens of nanoseconds even with a glob-matched window and a deny rule, so enforcing it on every invoke is free. The glob-window row moved from 24.4 ns to 43.8 ns because the bench now matches a real glob window (`set*` against `settings`) instead of a literal one.
-- Four concurrent roundtrips through the worker pool take **11.1 µs wall time** on 2 workers (thread handoff included; the deliver closure only sends the response to a channel). This is the batch wall time for four messages, not per-message latency: each message overlaps the others, so dividing it by four would not give a per-message cost. A denied command is cheaper than a full one because it never reaches the handler. More workers is not faster for 4 tiny messages: 4 workers measure 15.7 µs, since oversubscription costs more in handoff than it saves.
-
-## Takeaways
-
-- Size: RattleKit's 2.2 MB binary is about a third of Tauri's 6.3 MB (both arm64, both embedding the UI) and about 1/130 of Electron's 289 MB package.
-- Memory: at 10 s RattleKit holds ~71 MB in one process, Tauri ~150 MB in one process, Electron ~566 MB across 12–16 processes.
-- Build: the RattleKit host builds from scratch in 11 s; Tauri's minimal app takes 35 s; Electron needs 38 s of install plus 6 s of packaging, and ships a prebuilt Chromium.
-- Startup: all three reach the screen in well under half a second. RattleKit's 156 ms first frame is not a "3x faster" result: no measured startup number shows a 3x gap.
-- All three reuse or embed a browser engine differently: RattleKit and Tauri render in the OS webview (WKWebView on macOS, WebKitGTK on Linux); Electron bundles Chromium, which is most of its size and memory.
+- Commit: `d38c841`
+- Arch / CPUs / RAM: `aarch64`, 16 CPUs, 17.6 GiB
+- OS / kernel: Debian GNU/Linux 12 (bookworm), `7.2.12-orbstack-00394-gbecdd6130068`
+- Cargo jobs: `4`
+- Build runs / memory runs / settle seconds: `3` / `5` / `10`
+- `rustc`: `rustc 1.100.1 (20ddd0171 2026-11-25)`
+- `cargo`: `cargo 1.100.1 (3acc79c0c 2026-11-05)`
+- `webkit2gtk`: `2.50.6`
+- `node`: `v22.24.0`
+- `tauri`: `tauri v2.13.1`
+- `wry` (RattleKit): `wry v0.55.1`
+- `wry` (Tauri 2): `wry v0.58.2`
+- `electron`: `45.8.2`
+- `@electron/packager`: `20.3.1`
