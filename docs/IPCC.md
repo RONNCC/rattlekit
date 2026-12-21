@@ -53,7 +53,20 @@ A failed call rejects the promise with an error object carrying a stable `code`:
 { "error": "message", "code": "code" }
 ```
 
-The framework's codes: `command_not_found` (also the answer to a denied command), `command_not_allowed`, `invalid_payload`, `backend_error`, `busy` (the worker queue is full), `timeout` (the bridge gave up waiting), `bad payload` (the message could not be sent).
+The framework's codes:
+
+| `code` | `error` | When |
+|---|---|---|
+| `command_not_found` | `command not found` | unknown command, or one the window's capabilities deny |
+| `invalid_payload` | `invalid payload: <serde message>` | the payload does not deserialize into the command's arguments |
+| `backend_error` | `backend error` | the command panicked or the backend failed |
+| `busy` | `worker queue is full, try again` | the worker queue is full; also carries `"data": null` |
+| `timeout` | `invoke timed out` | the bridge gave up waiting; also carries `command` |
+| `bad payload` | `payload could not be sent` | the envelope could not be serialized or posted; also carries `command` |
+
+The first four come from the host; `timeout` and `bad payload` are set by the bridge itself.
+
+Two rejections happen before a command runs, and carry no `code` today, only `error`: a message that is not a valid envelope (bad JSON, missing or unknown fields) is answered `{"error":"invalid message"}`, and one over the 8 MiB limit `{"error":"message too large"}`. Both replies are sent only when the raw message names a top-level `id`; otherwise the invoke is left to the bridge's timeout.
 
 An app error (`InvokeError::App`) uses the app's own code and may add `data`:
 

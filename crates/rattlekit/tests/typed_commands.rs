@@ -59,9 +59,18 @@ fn load_plain(_id: String) -> Result<String, NotFound> {
     Err(NotFound)
 }
 
+/// The error type of a one-argument alias is invisible to the macro; the
+/// `code` attribute is how such a command names its error.
+#[command(code = "alias_error")]
+fn from_alias() -> rattlekit::Result<&'static str> {
+    Ok("via alias")
+}
+
 fn call(raw: &str) -> String {
     handle_raw(
-        &rattlekit::generate_handler![add, ping, inc, maybe, total, save, load, load_plain],
+        &rattlekit::generate_handler![
+            add, ping, inc, maybe, total, save, load, load_plain, from_alias
+        ],
         raw,
     )
     .unwrap()
@@ -203,6 +212,14 @@ fn code_attribute_overrides_the_error_code() {
             r##"window.__RATTLEKIT__.resolve(15, false, JSON.parse("{}"))"##,
             js_literal(&payload)
         )
+    );
+}
+
+#[test]
+fn a_result_alias_is_accepted() {
+    assert_eq!(
+        call(r#"{"id":17,"command":"from_alias","payload":null}"#),
+        r#"window.__RATTLEKIT__.resolve(17, true, JSON.parse("\"via alias\""))"#
     );
 }
 

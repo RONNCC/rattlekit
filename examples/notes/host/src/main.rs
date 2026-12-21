@@ -1,6 +1,6 @@
 //! Notes app host: a small persisted note store behind the RattleKit IPC bridge.
 //!
-//! State lives in one `Mutex` and is written to `notes.json` in the working
+//! State lives in one `Mutex` and is written to `notes.json` in the app data
 //! directory after every change, so notes survive a restart. Writes go through
 //! `notes.json.tmp` and a rename, so a crash never leaves half a file behind.
 
@@ -12,8 +12,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rattlekit::ipc::{Invoke, InvokeError, InvokeResponse};
-use serde_json::{json, Value};
+use rattlekit::serde_json::{json, Value};
+use rattlekit::Manager;
 
 #[derive(Clone)]
 struct Note {
@@ -30,10 +30,49 @@ struct Store {
     notes: Vec<Note>,
 }
 
-static STORE: Mutex<Store> = Mutex::new(Store {
-    next_id: 1,
-    notes: Vec::new(),
-});
+/// The notes, managed by the app and injected into every command, plus the
+/// data directory they persist to (resolved once the app handle exists).
+struct Notes(Mutex<Store>, std::sync::OnceLock<PathBuf>);
+
+impl Notes {
+    fn new() -> Self {
+        Self(
+            Mutex::new(Store {
+                next_id: 1,
+                notes: Vec::new(),
+            }),
+            std::sync::OnceLock::new(),
+        )
+    }
+
+    /// The data directory, resolved once from the app handle in `on_setup`.
+    fn dir(&self) -> &PathBuf {
+        self.1.get().expect("on_setup resolves the data dir")
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Store>, String> {
+        self.0
+            .lock()
+            .map_err(|_| "notes store is poisoned".to_string())
+    }
+}
+
+fn store(manager: &Manager) -> std::sync::Arc<Notes> {
+    manager.state::<Notes>()
+}
+
+/// Resolves the data directory once the app handle exists, then loads.
+fn prepare(handle: &rattlekit::AppHandle, notes: std::sync::Arc<Notes>) {
+    match handle.app_data_dir() {
+        Ok(dir) => {
+            let _ = notes.1.set(dir);
+        }
+        Err(error) => eprintln!("notes: cannot resolve the data directory: {error}"),
+    }
+    if let Err(error) = load(&notes) {
+        eprintln!("notes: {error}");
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -42,12 +81,10 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The data file lives in the working directory: the `dirs` crate is not a
-/// dependency here, so there is no per-user data directory to fall back to.
-fn data_file() -> PathBuf {
-    std::env::current_dir()
-        .unwrap_or_default()
-        .join("notes.json")
+/// The data file lives in the app's data directory, keyed by its identifier:
+/// the host resolves it from `AppHandle::app_data_dir()` before loading.
+fn data_file(notes: &Notes) -> PathBuf {
+    notes.dir().join("notes.json")
 }
 
 fn parse_note(v: &Value) -> Option<Note> {
@@ -77,8 +114,8 @@ fn parse_store(v: &Value) -> (Store, usize) {
     (Store { next_id, notes }, skipped)
 }
 
-fn write_file(store: &Store) -> Result<(), InvokeError> {
-    let notes: Vec<Value> = store
+fn write_file(notes: &Notes, store: &Store) -> Result<(), String> {
+    let entries: Vec<Value> = store
         .notes
         .iter()
         .map(|n| {
@@ -91,26 +128,28 @@ fn write_file(store: &Store) -> Result<(), InvokeError> {
             })
         })
         .collect();
-    let text = json!({ "next_id": store.next_id, "notes": notes }).to_string();
-    let path = data_file();
+    let text = json!({ "next_id": store.next_id, "notes": entries }).to_string();
+    let path = data_file(notes);
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, text)
         .and_then(|()| fs::rename(&tmp, &path))
-        .map_err(|e| InvokeError::InvalidPayload(format!("cannot write notes: {e}")))
+        .map_err(|e| format!("cannot write notes: {e}"))
 }
 
 /// Loads the store from disk, seeding three notes only when there is no file
 /// yet. A file that exists but does not parse is moved to `notes.json.bak` and
-/// reported; it is never overwritten. Runs once at startup.
-fn load() -> Result<(), String> {
-    let path = data_file();
-    let mut guard = STORE
+/// reported; it is never overwritten. Runs once at startup, before the app
+/// dispatches any command.
+fn load(notes: &Notes) -> Result<(), String> {
+    let path = data_file(notes);
+    let mut guard = notes
+        .0
         .lock()
         .map_err(|_| "notes store is poisoned".to_string())?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            seed(&mut guard);
+            seed(notes, &mut guard);
             return Ok(());
         }
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
@@ -149,7 +188,7 @@ fn load() -> Result<(), String> {
 }
 
 /// Three starter notes, stamped a minute apart so the list has an order.
-fn seed(store: &mut Store) {
+fn seed(notes: &Notes, store: &mut Store) {
     let t = now_ms();
     let seeds = [
         (
@@ -177,7 +216,7 @@ fn seed(store: &mut Store) {
             updated: stamp,
         });
     }
-    if write_file(store).is_err() {
+    if write_file(notes, store).is_err() {
         // Keep the seeds in memory even if they could not be written.
         eprintln!("notes: could not write the starter notes");
     }
@@ -211,51 +250,37 @@ fn listing(notes: &[Note], query: &str) -> Vec<Value> {
     hits.iter().map(|n| summary(n)).collect()
 }
 
-fn field(invoke: &Invoke, key: &str) -> String {
-    invoke
-        .payload()
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
-}
-
-fn id_of(invoke: &Invoke) -> Result<u64, InvokeError> {
-    invoke
-        .payload()
-        .get("id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| InvokeError::InvalidPayload("missing note id".into()))
-}
-
-#[rattlekit::command(raw)]
-fn notes_list(_invoke: Invoke) -> InvokeResponse {
-    let store = STORE.lock().map_err(|_| InvokeError::Backend)?;
+#[rattlekit::command]
+fn notes_list(state: &Manager) -> Result<Value, String> {
+    let shared = store(state);
+    let store = shared.lock()?;
     Ok(json!(listing(&store.notes, "")))
 }
 
-#[rattlekit::command(raw)]
-fn notes_search(invoke: Invoke) -> InvokeResponse {
-    let query = field(&invoke, "query");
-    let store = STORE.lock().map_err(|_| InvokeError::Backend)?;
+#[rattlekit::command]
+fn notes_search(state: &Manager, query: Option<String>) -> Result<Value, String> {
+    let query = query.unwrap_or_default();
+    let shared = store(state);
+    let store = shared.lock()?;
     Ok(json!(listing(&store.notes, &query)))
 }
 
-#[rattlekit::command(raw)]
-fn note_get(invoke: Invoke) -> InvokeResponse {
-    let id = id_of(&invoke)?;
-    let store = STORE.lock().map_err(|_| InvokeError::Backend)?;
+#[rattlekit::command]
+fn note_get(state: &Manager, id: u64) -> Result<Value, String> {
+    let shared = store(state);
+    let store = shared.lock()?;
     store
         .notes
         .iter()
         .find(|n| n.id == id)
         .map(detail)
-        .ok_or_else(|| InvokeError::InvalidPayload(format!("no note {id}")))
+        .ok_or_else(|| format!("no note {id}"))
 }
 
-#[rattlekit::command(raw)]
-fn note_create(_invoke: Invoke) -> InvokeResponse {
-    let mut store = STORE.lock().map_err(|_| InvokeError::Backend)?;
+#[rattlekit::command]
+fn note_create(state: &Manager) -> Result<Value, String> {
+    let shared = store(state);
+    let mut store = shared.lock()?;
     let id = store.next_id;
     store.next_id += 1;
     let t = now_ms();
@@ -267,7 +292,7 @@ fn note_create(_invoke: Invoke) -> InvokeResponse {
         updated: t,
     });
     let created = store.notes.last().cloned().expect("just pushed");
-    if let Err(e) = write_file(&store) {
+    if let Err(e) = write_file(&shared, &store) {
         store.notes.pop();
         store.next_id = id;
         return Err(e);
@@ -275,23 +300,21 @@ fn note_create(_invoke: Invoke) -> InvokeResponse {
     Ok(detail(&created))
 }
 
-#[rattlekit::command(raw)]
-fn note_save(invoke: Invoke) -> InvokeResponse {
-    let id = id_of(&invoke)?;
-    let title = field(&invoke, "title");
-    let body = field(&invoke, "body");
-    let mut store = STORE.lock().map_err(|_| InvokeError::Backend)?;
+#[rattlekit::command]
+fn note_save(state: &Manager, id: u64, title: String, body: String) -> Result<Value, String> {
+    let shared = store(state);
+    let mut store = shared.lock()?;
     let note = store
         .notes
         .iter_mut()
         .find(|n| n.id == id)
-        .ok_or_else(|| InvokeError::InvalidPayload(format!("no note {id}")))?;
+        .ok_or_else(|| format!("no note {id}"))?;
     let previous = (note.title.clone(), note.body.clone(), note.updated);
     note.title = title;
     note.body = body;
     note.updated = now_ms();
     let saved = note.clone();
-    if let Err(e) = write_file(&store) {
+    if let Err(e) = write_file(&shared, &store) {
         if let Some(n) = store.notes.iter_mut().find(|n| n.id == id) {
             n.title = previous.0;
             n.body = previous.1;
@@ -302,17 +325,17 @@ fn note_save(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "saved": true, "updated": saved.updated }))
 }
 
-#[rattlekit::command(raw)]
-fn note_delete(invoke: Invoke) -> InvokeResponse {
-    let id = id_of(&invoke)?;
-    let mut store = STORE.lock().map_err(|_| InvokeError::Backend)?;
+#[rattlekit::command]
+fn note_delete(state: &Manager, id: u64) -> Result<Value, String> {
+    let shared = store(state);
+    let mut store = shared.lock()?;
     let index = store
         .notes
         .iter()
         .position(|n| n.id == id)
-        .ok_or_else(|| InvokeError::InvalidPayload(format!("no note {id}")))?;
+        .ok_or_else(|| format!("no note {id}"))?;
     let removed = store.notes.remove(index);
-    if let Err(e) = write_file(&store) {
+    if let Err(e) = write_file(&shared, &store) {
         store.notes.insert(index, removed);
         return Err(e);
     }
@@ -320,10 +343,11 @@ fn note_delete(invoke: Invoke) -> InvokeResponse {
 }
 
 fn main() -> rattlekit::Result<()> {
-    if let Err(error) = load() {
-        eprintln!("notes: {error}");
-    }
+    let notes = std::sync::Arc::new(Notes::new());
+    let for_setup = notes.clone();
     rattlekit::Builder::new()
+        .on_setup(move |handle| prepare(handle, for_setup.clone()))
+        .manage(notes)
         .invoke_handler(rattlekit::generate_handler![
             notes_list,
             note_get,

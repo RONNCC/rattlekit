@@ -14,9 +14,9 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use rattlekit_runtime::{
-    origin_matches, origin_of, AssetRequest, DrainWork, EventProxy, IpcMessage, Runtime,
-    RuntimeBackend, RuntimeError, RuntimeHandle, WebviewAttributes, WebviewId, WindowAttributes,
-    WindowId,
+    origin_matches, origin_of, AssetRequest, CloseHook, DrainWork, EventProxy, IpcMessage, Runtime,
+    RuntimeBackend, RuntimeError, RuntimeHandle, WebviewAttributes, WebviewId, WindowAction,
+    WindowAttributes, WindowId,
 };
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -62,6 +62,31 @@ pub enum RuntimeCommand {
         window: u32,
         /// New title.
         title: String,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Apply one window action; the reply fires once it is applied.
+    WindowAction {
+        /// Target window identifier.
+        window: u32,
+        /// The change to apply.
+        action: WindowAction,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Open or close a webview's devtools.
+    SetDevtools {
+        /// Target webview identifier.
+        webview: u32,
+        /// Whether to open (or close) the inspector.
+        open: bool,
+        /// Result channel back to the caller.
+        reply: mpsc::Sender<Result<(), RuntimeError>>,
+    },
+    /// Install the close hook; the reply fires once it is installed.
+    SetCloseHook {
+        /// The hook deciding whether a window may close.
+        hook: CloseHook,
         /// Result channel back to the caller.
         reply: mpsc::Sender<Result<(), RuntimeError>>,
     },
@@ -112,6 +137,17 @@ enum Pending {
         window: u32,
         title: String,
     },
+    WindowAction {
+        window: u32,
+        action: WindowAction,
+    },
+    SetDevtools {
+        webview: u32,
+        open: bool,
+    },
+    SetCloseHook {
+        hook: CloseHook,
+    },
     FocusWindow {
         window: u32,
     },
@@ -141,6 +177,8 @@ struct MainState {
     window_labels: Option<Arc<Mutex<HashMap<String, WindowId>>>>,
     /// Work the app asked to run once the loop exits (after the drain).
     on_exit: Option<Box<dyn FnOnce()>>,
+    /// Decides whether a window may close; installed by the app.
+    close_hook: Option<CloseHook>,
     /// The exit path's one-shot state, set by [`WryRuntime::run_exit`].
     exit_work: Option<ExitWork>,
 }
@@ -331,6 +369,47 @@ impl RuntimeBackend for WryBackend {
         answer.recv().map_err(|_| RuntimeError::Closed)?
     }
 
+    fn window_action(&self, window: WindowId, action: WindowAction) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            return self.queue(Pending::WindowAction {
+                window: window.0,
+                action,
+            });
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::WindowAction {
+            window: window.0,
+            action,
+            reply,
+        })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)?
+    }
+
+    fn set_devtools(&self, webview: WebviewId, open: bool) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            return self.queue(Pending::SetDevtools {
+                webview: webview.0,
+                open,
+            });
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::SetDevtools {
+            webview: webview.0,
+            open,
+            reply,
+        })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)?
+    }
+
+    fn set_close_hook(&self, hook: CloseHook) -> Result<(), RuntimeError> {
+        if on_main_thread() {
+            return self.queue(Pending::SetCloseHook { hook });
+        }
+        let (reply, answer) = mpsc::channel();
+        self.send(RuntimeCommand::SetCloseHook { hook, reply })?;
+        answer.recv().map_err(|_| RuntimeError::Closed)?
+    }
+
     fn focus_window(&self, window: WindowId) {
         // tao reports no result for focus, so there is nothing to wait for.
         let _ = if on_main_thread() {
@@ -453,6 +532,7 @@ impl Runtime for WryRuntime {
         // Only once the loop exists: a failed first call must not pin the
         // wrong thread, or later main-thread work would be queued forever.
         let _ = MAIN_THREAD.set(std::thread::current().id());
+        install_default_menu()?;
         let shared = Arc::new(Shared {
             proxy: event_loop.create_proxy(),
             next_window: AtomicU32::new(0),
@@ -581,15 +661,26 @@ fn run_loop(
                                 .collect::<Vec<u32>>();
                             (*id, entry.label.clone(), views)
                         });
+                    // The app may veto the close (unsaved changes). The hook
+                    // runs on this thread, synchronously: the loop must not
+                    // proceed while the window is still showing.
+                    let vetoed = closed
+                        .as_ref()
+                        .is_some_and(|(_, label, _)| !may_close(state.close_hook.as_ref(), label));
+                    if vetoed {
+                        return None;
+                    }
                     state
                         .windows
                         .retain(|_, entry| entry.window.id() != window_id);
                     if let Some((id, label, views)) = closed {
                         forget_window(&state, id, &label, &views);
                     }
-                    state.windows.len()
+                    Some(state.windows.len())
                 });
-                exit |= exits_after_close(remaining);
+                if let Some(remaining) = remaining {
+                    exit |= exits_after_close(remaining);
+                }
             }
             _ => {}
         }
@@ -608,6 +699,79 @@ fn run_loop(
 /// Whether closing a window should end the event loop.
 fn exits_after_close(remaining: usize) -> bool {
     remaining == 0
+}
+
+/// Installs the default app menu on macOS: an app menu (Hide, Quit) and an
+/// Edit menu (Undo/Redo, Cut/Copy/Paste, Select All), so the standard Cmd
+/// shortcuts reach text inputs. Every item sends a standard selector (`copy:`,
+/// `terminate:`...) to the first responder, which the webview's text fields
+/// implement. Elsewhere this does nothing: Linux and Windows keep their
+/// current behavior (no menu), and the webview handles those shortcuts there.
+#[cfg(target_os = "macos")]
+fn install_default_menu() -> Result<(), RuntimeError> {
+    use objc2::sel;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+
+    // The loop thread is the main thread here, so the marker exists.
+    let mtm = MainThreadMarker::new().ok_or_else(|| {
+        RuntimeError::EventLoop("the macOS menu must be built on the main thread".into())
+    })?;
+
+    // One item per entry: the title, the standard selector it sends to the
+    // first responder, and its key equivalent (Option for Shift, since
+    // `setKeyEquivalentModifierMask` is not needed for these).
+    fn item(
+        mtm: MainThreadMarker,
+        title: &str,
+        action: objc2::runtime::Sel,
+        key: &str,
+    ) -> objc2::rc::Retained<NSMenuItem> {
+        unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+        }
+    }
+
+    let app_menu = NSMenu::new(mtm);
+    let app_item = item(mtm, "Hide RattleKit", sel!(hide:), "h");
+    app_menu.addItem(&app_item);
+    app_menu.addItem(&item(mtm, "Quit RattleKit", sel!(terminate:), "q"));
+    let app_root = NSMenuItem::new(mtm);
+    app_root.setSubmenu(Some(&app_menu));
+
+    let edit_menu = NSMenu::new(mtm);
+    edit_menu.addItem(&item(mtm, "Undo", sel!(undo:), "z"));
+    edit_menu.addItem(&item(mtm, "Redo", sel!(redo:), "Z"));
+    edit_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    edit_menu.addItem(&item(mtm, "Cut", sel!(cut:), "x"));
+    edit_menu.addItem(&item(mtm, "Copy", sel!(copy:), "c"));
+    edit_menu.addItem(&item(mtm, "Paste", sel!(paste:), "v"));
+    edit_menu.addItem(&item(mtm, "Select All", sel!(selectAll:), "a"));
+    let edit_root = item(mtm, "Edit", sel!(noop:), "");
+    edit_root.setSubmenu(Some(&edit_menu));
+
+    let menu = NSMenu::new(mtm);
+    menu.addItem(&app_root);
+    menu.addItem(&edit_root);
+    NSApplication::sharedApplication(mtm).setMainMenu(Some(&menu));
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_default_menu() -> Result<(), RuntimeError> {
+    Ok(())
+}
+
+/// Whether the window `label` may close: a missing hook lets every close
+/// proceed, and an installed one decides (an unsaved-changes prompt says no).
+fn may_close(hook: Option<&CloseHook>, label: &str) -> bool {
+    hook.is_none_or(|hook| hook(label))
 }
 
 /// How long the exit path waits for queued commands before running the
@@ -710,6 +874,14 @@ fn apply_pending(
         Pending::SetWindowTitle { window, title } => {
             set_window_title(window, &title, state).map(|_| false)
         }
+        Pending::WindowAction { window, action } => {
+            window_action(window, action, state).map(|_| false)
+        }
+        Pending::SetDevtools { webview, open } => set_devtools(webview, open, state).map(|_| false),
+        Pending::SetCloseHook { hook } => {
+            state.close_hook = Some(hook);
+            Ok(false)
+        }
         Pending::FocusWindow { window } => focus_window(window, state).map(|_| false),
         // Closing the last window must end the loop, not just remove it.
         Pending::CloseWindow { window } => close_window(window, state),
@@ -749,6 +921,29 @@ fn apply_command(command: RuntimeCommand, target: &EventLoopWindowTarget<Runtime
             reply,
         } => {
             let result = MAIN.with(|main| set_window_title(window, &title, &mut main.borrow_mut()));
+            let _ = reply.send(result);
+        }
+        RuntimeCommand::WindowAction {
+            window,
+            action,
+            reply,
+        } => {
+            let result = MAIN.with(|main| window_action(window, action, &mut main.borrow_mut()));
+            let _ = reply.send(result);
+        }
+        RuntimeCommand::SetDevtools {
+            webview,
+            open,
+            reply,
+        } => {
+            let result = MAIN.with(|main| set_devtools(webview, open, &main.borrow()));
+            let _ = reply.send(result);
+        }
+        RuntimeCommand::SetCloseHook { hook, reply } => {
+            let result = MAIN.with(|main| {
+                main.borrow_mut().close_hook = Some(hook);
+                Ok(())
+            });
             let _ = reply.send(result);
         }
         RuntimeCommand::FocusWindow { window } => {
@@ -882,6 +1077,49 @@ fn navigation_allowed(url: &str, schemes: &[String], allowed_origins: &[String])
     })
 }
 
+/// What to do with a navigation the webview requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Navigation {
+    /// Load it in the webview.
+    Allow,
+    /// Drop it.
+    Block,
+    /// Hand it to the OS browser and keep the webview where it is.
+    OpenExternal,
+}
+
+/// Decides a navigation: the app's own pages load in the webview, an external
+/// `http(s)` page opens in the user's browser instead of replacing the app
+/// (or being dropped), and anything else (file, data, a foreign host on the
+/// app's scheme) is blocked.
+fn navigation_decision(url: &str, schemes: &[String], allowed_origins: &[String]) -> Navigation {
+    if navigation_allowed(url, schemes, allowed_origins) {
+        return Navigation::Allow;
+    }
+    match origin_of(url).as_deref().and_then(|o| o.split_once("://")) {
+        Some((scheme, _))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            Navigation::OpenExternal
+        }
+        _ => Navigation::Block,
+    }
+}
+
+/// Opens `url` in the OS browser. Best effort: a failure is logged, never
+/// propagated into the webview callback.
+fn open_external(url: &str) {
+    #[cfg(target_os = "macos")]
+    let (program, args) = ("open", vec![url]);
+    #[cfg(target_os = "windows")]
+    let (program, args) = ("cmd", vec!["/C", "start", "", url]);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let (program, args) = ("xdg-open", vec![url]);
+    if let Err(error) = std::process::Command::new(program).args(args).spawn() {
+        eprintln!("rattlekit: cannot open {url:?} in the browser: {error}");
+    }
+}
+
 /// The IPC message for a request posted by the webview of `window`.
 fn ipc_message(window: &str, request: &wry::http::Request<String>) -> IpcMessage {
     IpcMessage {
@@ -902,8 +1140,16 @@ fn build_webview<'a>(
     // IPC bridge.
     let schemes = schemes.to_vec();
     let allowed_origins = allowed_origins.to_vec();
-    let builder = builder
-        .with_navigation_handler(move |url| navigation_allowed(&url, &schemes, &allowed_origins));
+    let builder = builder.with_navigation_handler(move |url| {
+        match navigation_decision(&url, &schemes, &allowed_origins) {
+            Navigation::Allow => true,
+            Navigation::Block => false,
+            Navigation::OpenExternal => {
+                open_external(&url);
+                false
+            }
+        }
+    });
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::WindowExtUnix;
@@ -943,6 +1189,82 @@ fn set_window_title(id: u32, title: &str, state: &mut MainState) -> Result<(), R
         .window
         .set_title(title);
     Ok(())
+}
+
+/// Applies one window action through tao's own window methods.
+fn window_action(id: u32, action: WindowAction, state: &mut MainState) -> Result<(), RuntimeError> {
+    let window = &window_entry(&mut state.windows, id)?.window;
+    match action {
+        WindowAction::SetSize { width, height } => {
+            window.set_inner_size(LogicalSize::new(width, height))
+        }
+        WindowAction::SetMinSize { width, height } => {
+            window.set_min_inner_size(min_size(width, height))
+        }
+        WindowAction::SetMaxSize { width, height } => {
+            window.set_max_inner_size(min_size(width, height))
+        }
+        WindowAction::SetPosition { x, y } => {
+            window.set_outer_position(tao::dpi::LogicalPosition::new(x, y))
+        }
+        WindowAction::Center => {
+            // tao has no `center`, so the position is computed from the
+            // monitor's work area and the window's outer size.
+            if let Some(monitor) = window.current_monitor() {
+                let area = monitor.size();
+                let origin = monitor.position();
+                let size = window.outer_size();
+                let x = origin.x + ((area.width as i32 - size.width as i32) / 2).max(0);
+                let y = origin.y + ((area.height as i32 - size.height as i32) / 2).max(0);
+                window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+            }
+        }
+        WindowAction::Show => window.set_visible(true),
+        WindowAction::Hide => window.set_visible(false),
+        WindowAction::Minimize => window.set_minimized(true),
+        WindowAction::Unminimize => window.set_minimized(false),
+        WindowAction::Maximize => window.set_maximized(true),
+        WindowAction::Unmaximize => window.set_maximized(false),
+        WindowAction::SetFullscreen(fullscreen) => {
+            window.set_fullscreen(fullscreen.then_some(tao::window::Fullscreen::Borderless(None)))
+        }
+    }
+    Ok(())
+}
+
+/// The logical size tao takes for a min/max constraint: set only when both
+/// dimensions are given, cleared otherwise.
+fn min_size(width: Option<u32>, height: Option<u32>) -> Option<LogicalSize<u32>> {
+    Some(LogicalSize::new(width?, height?))
+}
+
+/// Opens or closes the web inspector of `webview`. wry only exposes the
+/// devtools methods in debug builds (or with its `devtools` feature), so a
+/// release build reports that instead.
+fn set_devtools(webview: u32, open: bool, state: &MainState) -> Result<(), RuntimeError> {
+    let view = state
+        .windows
+        .values()
+        .flat_map(|entry| entry.webviews.iter())
+        .find(|(id, _)| *id == webview)
+        .map(|(_, view)| view)
+        .ok_or(RuntimeError::UnknownWebview(WebviewId(webview)))?;
+    #[cfg(debug_assertions)]
+    {
+        if open {
+            view.open_devtools();
+        } else {
+            view.close_devtools();
+        }
+        Ok(())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (view, open);
+        Err(RuntimeError::Webview(
+            "devtools are only available in debug builds".into(),
+        ))
+    }
 }
 
 fn focus_window(id: u32, state: &mut MainState) -> Result<(), RuntimeError> {
@@ -1182,6 +1504,51 @@ mod tests {
     fn closing_last_window_exits() {
         assert!(exits_after_close(0));
         assert!(!exits_after_close(1));
+    }
+
+    #[test]
+    fn external_http_navigations_open_in_the_browser() {
+        // The app's origin stays in the webview; an outside http(s) page is
+        // handed to the OS browser instead of silently dropped; anything
+        // else (a foreign host on the app's own scheme, file, data) is
+        // still blocked outright.
+        let schemes = vec!["rattlekit".to_string()];
+        let origins = vec!["rattlekit://localhost".to_string()];
+        let decide = |url: &str| navigation_decision(url, &schemes, &origins);
+        assert_eq!(
+            decide("rattlekit://localhost/index.html"),
+            Navigation::Allow
+        );
+        assert_eq!(decide("about:blank"), Navigation::Allow);
+        assert_eq!(decide("https://example.com/docs"), Navigation::OpenExternal);
+        assert_eq!(decide("http://example.com/"), Navigation::OpenExternal);
+        assert_eq!(decide("HTTP://Example.com/x"), Navigation::OpenExternal);
+        for url in [
+            "rattlekit://evil.example/",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "nonsense",
+        ] {
+            assert_eq!(decide(url), Navigation::Block, "{url} must be blocked");
+        }
+    }
+
+    #[test]
+    fn close_hook_decides_whether_a_window_closes() {
+        // Default: no hook, every close proceeds.
+        assert!(may_close(None, "main"));
+        // A hook that says no (unsaved changes) vetoes; one that says yes
+        // lets the close through, and it sees the window's label.
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        let veto: CloseHook = Box::new(move |label| {
+            seen.lock().unwrap().push(label.to_string());
+            false
+        });
+        assert!(!may_close(Some(&veto), "main"));
+        assert_eq!(*asked.lock().unwrap(), ["main"]);
+        let allow: CloseHook = Box::new(|_| true);
+        assert!(may_close(Some(&allow), "main"));
     }
 
     #[test]

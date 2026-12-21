@@ -43,9 +43,11 @@ The bridge is `window.rattlekit.invoke(command, payload)` (a Promise) and
 
 ## Where notes persist
 
-The host writes `notes.json` into its working directory (`std::env::current_dir()`
-— `host/` when you run the command above; no per-user data directory is used
-because the `dirs` crate is not a dependency). Writes go through
+The host writes `notes.json` into the app's data directory, resolved at startup
+from `AppHandle::app_data_dir()` and keyed by the config identifier
+(`com.rattlekit.notes`): `~/Library/Application Support/com.rattlekit.notes` on
+macOS, `$XDG_DATA_HOME/com.rattlekit.notes` (or `~/.local/share/...`) on Linux,
+`%APPDATA%\com.rattlekit.notes` on Windows. Writes go through
 `notes.json.tmp` and a rename, so a crash never leaves a half-written file.
 
 Delete that file to start over; the app seeds three notes on the next launch. A

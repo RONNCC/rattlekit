@@ -2,7 +2,7 @@
 
 ## Install
 
-Requires a Rust toolchain and the Rattle compiler.
+Requires a Rust toolchain. The Rattle toolchain is optional: it is only used to build a Rattle `backend/` on Linux, and that backend is not linked into the host in 0.0.1.
 
 ```sh
 git clone https://github.com/RONNCC/rattlekit
@@ -25,7 +25,7 @@ cd my-app
 rattlekit dev
 ```
 
-Builds the host and backend, then opens the app window. The CLI shells out to `cargo`, and to `rattle` only when there is a Rattle backend to build (`backend/src/main.rt`, Linux only).
+Builds the host, then opens the app window. The CLI shells out to `cargo`, and to `rattle` only when there is a Rattle backend to build (`backend/src/main.rt`, Linux only). The backend is built, not linked: the C ABI is experimental and not wired into the IPC path in 0.0.1, so only Rust commands run.
 
 Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattlekit.json` at it, or pass `rattlekit dev --dev-url http://localhost:5173`. The host then loads that URL in the webview instead of the embedded assets, so hot reload works, and it still injects the IPC bridge. The dev origin is trusted exactly and only in debug builds: only that exact origin (scheme, host, port) is accepted for IPC, and the dev server is trusted as-is, so `build.devUrl` must stay `null` in anything you ship. `--dev-url` wins over `build.devUrl`. With neither set, the embedded frontend is served and must be built first.
 
@@ -69,7 +69,7 @@ See [IPCC.md](IPCC.md) for the protocol, [ABI.md](ABI.md) for the backend contra
 | OS | Webview | 0.0.1 |
 |----|---------|-------|
 | macOS | WKWebView | Rust host supported; Rattle backend linking not available |
-| Linux | WebKitGTK 4.1 | Rust host supported; Rattle backend linking supported (`backend` feature) |
+| Linux | WebKitGTK 4.1 | build-supported; window startup measured under Xvfb. A Rattle backend is built with the Rattle toolchain but not linked in 0.0.1 |
 | Windows | WebView2 | untested |
 
-The webview engine comes from the OS. The Rust host builds on macOS and Linux. Linking a Rattle backend over the C ABI is Linux only for now: on other platforms the ABI functions are stubs that return an "unsupported" error (`crates/rattlekit/src/abi.rs`).
+The webview engine comes from the OS. The Rust host builds on macOS and Linux. Linking a Rattle backend over the C ABI is Linux only and not wired into the IPC path in 0.0.1: the backend is built, never linked, so only Rust commands run. The ABI is the contract for linking one in ([ABI.md](ABI.md)); on other platforms its functions are stubs that return an "unsupported" error (`crates/rattlekit/src/abi.rs`).

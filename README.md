@@ -6,7 +6,7 @@ RattleKit is a framework in the spirit of Tauri: a Rust host draws the window an
 
 > Status: **0.0.1, early work**. APIs change without notice.
 
-**[The site](https://rattlekit.sghose.me/)** · [Getting started](docs/GETTING_STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
+**[The site](https://rattlekit.sghose.me/)** · [Getting started](docs/GETTING_STARTED.md) · [Guides](docs/GUIDES.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
 
 ## Why RattleKit
 
@@ -69,7 +69,7 @@ Real apps on the 0.0.1 runtime, each with its own design system:
 | Example | Shows |
 |---|---|
 | [`examples/hello`](examples/hello) | The smallest app: one command, one event |
-| [`examples/instrument`](examples/instrument) | Live events, system info, uptime, sandboxed directory reads |
+| [`examples/instrument`](examples/instrument) | Live events, system info, uptime, sandboxed directory reads · [README](examples/instrument/README.md) |
 | [`examples/chat`](examples/chat) | Conversation CRUD, streaming replies over events |
 | [`examples/notes`](examples/notes) | Two-pane editor, search, JSON persistence |
 | [`examples/build-chain`](examples/build-chain) | The whole build chain end to end (`run.sh`) |

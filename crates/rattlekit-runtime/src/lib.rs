@@ -41,6 +41,48 @@ pub struct WindowId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WebviewId(pub u32);
 
+/// One change to a window's OS state, applied by [`RuntimeBackend::window_action`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    /// Sets the inner (content) size in logical pixels.
+    SetSize { width: u32, height: u32 },
+    /// Sets the minimum inner size; `None` for either dimension clears it
+    /// (the platform sets both together).
+    SetMinSize {
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    /// Sets the maximum inner size; `None` for either dimension clears it.
+    SetMaxSize {
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    /// Moves the window's outer top-left corner to `(x, y)` in logical pixels.
+    SetPosition { x: i32, y: i32 },
+    /// Centers the window on its current monitor.
+    Center,
+    /// Shows a hidden window.
+    Show,
+    /// Hides the window.
+    Hide,
+    /// Minimizes the window.
+    Minimize,
+    /// Restores a minimized window.
+    Unminimize,
+    /// Maximizes the window.
+    Maximize,
+    /// Restores a maximized window.
+    Unmaximize,
+    /// Enters borderless fullscreen, or leaves fullscreen.
+    SetFullscreen(bool),
+}
+
+/// Decides whether the window `label` may close: `true` lets it.
+///
+/// Set with [`RuntimeBackend::set_close_hook`]; it runs on the runtime's loop
+/// thread, so it must return promptly (a dialog blocks the UI until answered).
+pub type CloseHook = Box<dyn Fn(&str) -> bool + Send>;
+
 /// Attributes used to create a window.
 #[derive(Clone, Debug)]
 pub struct WindowAttributes {
@@ -260,6 +302,23 @@ pub trait RuntimeBackend: Send + Sync {
     /// Callable from any thread: the change is applied on the runtime's loop
     /// thread.
     fn set_window_title(&self, window: WindowId, title: &str) -> Result<(), RuntimeError>;
+    /// Applies one [`WindowAction`] to `window`.
+    ///
+    /// Callable from any thread: the change is applied on the runtime's loop
+    /// thread.
+    fn window_action(&self, window: WindowId, action: WindowAction) -> Result<(), RuntimeError>;
+    /// Opens or closes the web inspector of `webview`. Debug builds only: a
+    /// release runtime reports [`RuntimeError::Webview`] instead.
+    ///
+    /// Callable from any thread: the change is applied on the runtime's loop
+    /// thread.
+    fn set_devtools(&self, webview: WebviewId, open: bool) -> Result<(), RuntimeError>;
+    /// Installs the hook that decides whether a window may close. Without one
+    /// every close proceeds.
+    ///
+    /// Callable from any thread: the hook is installed on the runtime's loop
+    /// thread.
+    fn set_close_hook(&self, hook: CloseHook) -> Result<(), RuntimeError>;
     /// Gives `window` focus.
     ///
     /// Callable from any thread: the change is applied on the runtime's loop
@@ -318,6 +377,25 @@ impl RuntimeHandle {
     /// Changes the title of `window`, from any thread.
     pub fn set_window_title(&self, window: WindowId, title: &str) -> Result<(), RuntimeError> {
         self.backend.set_window_title(window, title)
+    }
+
+    /// Applies one [`WindowAction`] to `window`, from any thread.
+    pub fn window_action(
+        &self,
+        window: WindowId,
+        action: WindowAction,
+    ) -> Result<(), RuntimeError> {
+        self.backend.window_action(window, action)
+    }
+
+    /// Opens or closes the web inspector of `webview` (debug builds).
+    pub fn set_devtools(&self, webview: WebviewId, open: bool) -> Result<(), RuntimeError> {
+        self.backend.set_devtools(webview, open)
+    }
+
+    /// Installs the hook that decides whether a window may close.
+    pub fn set_close_hook(&self, hook: CloseHook) -> Result<(), RuntimeError> {
+        self.backend.set_close_hook(hook)
     }
 
     /// Gives `window` focus, from any thread.

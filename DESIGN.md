@@ -67,7 +67,7 @@ Remote origins, scope validation, JSON5/TOML config, dev server, file watcher/HM
 
 ## Platform support
 
-macOS supported (tested). Linux build-supported (GUI untested). Windows untested. The webview engine is provided by the OS.
+macOS supported (tested). Linux build-supported, and its window startup has been measured under Xvfb (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)); it is not yet a daily-driver claim. Windows untested. The webview engine is provided by the OS.
 
 ## Versioning
 

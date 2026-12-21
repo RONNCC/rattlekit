@@ -170,11 +170,24 @@ mod tests {
         }
         let config = fs::read_to_string(dir.join("rattlekit.json")).unwrap();
         assert!(config.contains("\"productName\": \"demo\""), "{config}");
-        assert!(config.contains("com.rattlekit.demo"), "{config}");
+        assert!(config.contains("com.example.demo"), "{config}");
         // The host is pinned to this CLI's release, not to moving HEAD.
         let host = fs::read_to_string(dir.join("host/Cargo.toml")).unwrap();
         let tag = format!("tag = \"v{}\"", env!("CARGO_PKG_VERSION"));
         assert_eq!(host.matches(&tag).count(), 2, "{host}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn generated_config_validates_for_any_name() {
+        // `dev` used to collide with the placeholder identifier.
+        for name in ["dev", "demo"] {
+            let dir = temp_dir(&format!("valid-{name}"));
+            run(Some(dir.clone()), Some(name.into()), false, true).unwrap();
+            let config = rattlekit_config::Config::from_path(dir.join("rattlekit.json"))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(config.product_name, name);
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }

@@ -15,7 +15,7 @@ use rattlekit_config::config::Config;
 use rattlekit_runtime::WebviewId;
 #[cfg(feature = "wry")]
 use rattlekit_runtime::{
-    RuntimeError, RuntimeHandle, WebviewAttributes, WindowAttributes, WindowId,
+    RuntimeError, RuntimeHandle, WebviewAttributes, WindowAction, WindowAttributes, WindowId,
 };
 
 use crate::acl::Acl;
@@ -115,11 +115,19 @@ impl App {
         workers: usize,
     ) -> Self {
         let Context { config, .. } = context;
+        let manager = Arc::new(manager);
+        // Commands reach the app's state through `rattlekit::manager()`, the
+        // way Tauri's commands inject `State`: the handler's arguments no
+        // longer have to carry it. `build` runs once per process before the
+        // loop starts, so this is the manager every command runs against.
+        // A second `App` in the same process keeps the first manager, as the
+        // emitter does; the set only fails when the slot is already filled.
+        let _ = CURRENT_MANAGER.set(Some(Arc::clone(&manager)));
         Self {
             config,
             invoke_handler: Arc::from(invoke_handler),
             asset_resolver,
-            manager: Arc::new(manager),
+            manager,
             acl,
             workers,
             #[cfg(feature = "wry")]
@@ -181,6 +189,8 @@ impl App {
         };
         use rattlekit_runtime_wry::WryRuntime;
 
+        // The manager commands see. `App::new` also put it in
+        // `CURRENT_MANAGER` for injected command arguments.
         let App {
             config,
             invoke_handler,
@@ -213,6 +223,7 @@ impl App {
         } else {
             config.app.windows.clone()
         };
+        let _ = APP_IDENTIFIER.set(config.identifier.clone());
         let config = Arc::new(config);
         let resolver = Arc::new(asset_resolver);
         let acl = Arc::new(acl);
@@ -362,8 +373,10 @@ impl App {
                     );
                     return;
                 }
-                if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
-                    eprintln!("rattlekit: worker pool closed, ipc message dropped");
+                if let Some(pool) = &pool {
+                    if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
+                        eprintln!("rattlekit: worker pool closed, ipc message dropped");
+                    }
                 }
             })
         };
@@ -392,7 +405,7 @@ impl App {
         // Registered before the loop starts, so a command dispatched from
         // the first page load already finds it.
         manager.add_state(AppHandle {
-            handle: window_handle,
+            handle: window_handle.clone(),
             windows: Arc::clone(&window_ids),
             webviews: Arc::clone(&webviews),
             page_tokens: Arc::clone(&page_tokens),
@@ -587,6 +600,114 @@ impl AppHandle {
         Ok(())
     }
 
+    /// Applies one [`WindowAction`] to the window `label`: size, position,
+    /// visibility, zoom state or fullscreen.
+    pub fn window_action(&self, label: &str, action: WindowAction) -> Result<(), Error> {
+        self.handle
+            .window_action(self.window(label)?, action)
+            .map_err(Error::from)
+    }
+
+    /// Sets the inner (content) size of the window `label`, in logical pixels.
+    pub fn set_size(&self, label: &str, width: u32, height: u32) -> Result<(), Error> {
+        self.window_action(label, WindowAction::SetSize { width, height })
+    }
+
+    /// Sets (or clears, with `None`) the minimum inner size of `label`.
+    pub fn set_min_size(
+        &self,
+        label: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<(), Error> {
+        self.window_action(label, WindowAction::SetMinSize { width, height })
+    }
+
+    /// Sets (or clears, with `None`) the maximum inner size of `label`.
+    pub fn set_max_size(
+        &self,
+        label: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<(), Error> {
+        self.window_action(label, WindowAction::SetMaxSize { width, height })
+    }
+
+    /// Moves the window `label` to `(x, y)`, the outer corner, logical pixels.
+    pub fn set_position(&self, label: &str, x: i32, y: i32) -> Result<(), Error> {
+        self.window_action(label, WindowAction::SetPosition { x, y })
+    }
+
+    /// Centers the window `label` on its monitor.
+    pub fn center(&self, label: &str) -> Result<(), Error> {
+        self.window_action(label, WindowAction::Center)
+    }
+
+    /// Shows (or hides) the window `label`.
+    pub fn set_visible(&self, label: &str, visible: bool) -> Result<(), Error> {
+        self.window_action(
+            label,
+            if visible {
+                WindowAction::Show
+            } else {
+                WindowAction::Hide
+            },
+        )
+    }
+
+    /// Minimizes the window `label`, or restores it when `minimized` is false.
+    pub fn set_minimized(&self, label: &str, minimized: bool) -> Result<(), Error> {
+        self.window_action(
+            label,
+            if minimized {
+                WindowAction::Minimize
+            } else {
+                WindowAction::Unminimize
+            },
+        )
+    }
+
+    /// Maximizes the window `label`, or restores it when `maximized` is false.
+    pub fn set_maximized(&self, label: &str, maximized: bool) -> Result<(), Error> {
+        self.window_action(
+            label,
+            if maximized {
+                WindowAction::Maximize
+            } else {
+                WindowAction::Unmaximize
+            },
+        )
+    }
+
+    /// Enters or leaves borderless fullscreen for the window `label`.
+    pub fn set_fullscreen(&self, label: &str, fullscreen: bool) -> Result<(), Error> {
+        self.window_action(label, WindowAction::SetFullscreen(fullscreen))
+    }
+
+    /// Opens or closes the web inspector of the window `label`'s webview.
+    ///
+    /// Debug builds only (it is a no-op API in release: the runtime reports
+    /// an error there), matching wry's own `devtools` gating.
+    pub fn set_devtools(&self, label: &str, open: bool) -> Result<(), Error> {
+        let webview = *lock_or_recover(&self.webviews)
+            .get(label)
+            .ok_or_else(|| Error::Runtime(format!("unknown window {label:?}")))?;
+        self.handle.set_devtools(webview, open).map_err(Error::from)
+    }
+
+    /// The app's data directory, from the config identifier, created if
+    /// missing: `~/Library/Application Support/<id>` on macOS,
+    /// `$XDG_DATA_HOME/<id>` (or `~/.local/share/<id>`) on Linux, and
+    /// `%APPDATA%/<id>` on Windows.
+    pub fn app_data_dir(&self) -> Result<std::path::PathBuf, Error> {
+        let identifier = identifier()
+            .ok_or_else(|| Error::Runtime("no app config available for app_data_dir".into()))?;
+        let dir = data_dir(&identifier)
+            .ok_or_else(|| Error::Runtime("no home or data directory in the environment".into()))?;
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
     /// Closes the window `label`, ending the app when it was the last one.
     pub fn close(&self, label: &str) -> Result<(), Error> {
         // Forgot before the close, under one lock, so a concurrent
@@ -614,6 +735,55 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The config identifier of the app being run, set once by [`App::run_wry`]:
+/// the data directory is keyed off it.
+#[cfg(feature = "wry")]
+static APP_IDENTIFIER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The identifier of the running app's config, when one was set.
+#[cfg(feature = "wry")]
+fn identifier() -> Option<String> {
+    APP_IDENTIFIER.get().cloned()
+}
+
+/// The platform data directory of the app `identifier` names.
+///
+/// Linux honors `XDG_DATA_HOME` (falling back to `~/.local/share`), macOS uses
+/// `~/Library/Application Support`, Windows `%APPDATA%`. `None` when the
+/// platform variable and home directory are both missing.
+fn data_dir(identifier: &str) -> Option<std::path::PathBuf> {
+    data_dir_from(
+        identifier,
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+        std::env::var_os("APPDATA"),
+    )
+}
+
+/// [`data_dir`] over explicit environment values, so the platform layouts are
+/// testable on any host.
+fn data_dir_from(
+    identifier: &str,
+    xdg_data_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    appdata: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        home.map(|home| {
+            std::path::Path::new(&home)
+                .join("Library")
+                .join("Application Support")
+        })
+    } else if cfg!(target_os = "windows") {
+        appdata.map(std::path::PathBuf::from)
+    } else {
+        xdg_data_home
+            .map(std::path::PathBuf::from)
+            .or_else(|| home.map(|home| std::path::Path::new(&home).join(".local").join("share")))
+    };
+    Some(base?.join(identifier))
 }
 
 /// The window id of `label` in `windows`, or an error naming the label.
@@ -766,6 +936,7 @@ const APP_ORIGIN: &str = "rattlekit://localhost";
 /// A fresh page token: 16 random bytes as hex. The bridge echoes it on every
 /// invoke, which a foreign frame that never ran the initialization script
 /// cannot know.
+#[cfg(feature = "wry")]
 fn page_token() -> String {
     // The OS RNG, not a fast PRNG: the token is a security boundary, so it
     // must be unpredictable, not merely unique.
@@ -778,6 +949,7 @@ fn page_token() -> String {
 /// window, not per webview, so a webview recreated for a label keeps the
 /// token its page already has. `close` removes it, so a new window under a
 /// reused label gets a fresh one.
+#[cfg(feature = "wry")]
 fn page_token_for(tokens: &Mutex<HashMap<String, String>>, label: &str) -> String {
     lock_or_recover(tokens)
         .entry(label.to_string())
@@ -838,6 +1010,26 @@ fn event_script(script: &str, origins: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(" || ");
     format!("if ({allowed}) {{ {script} }}")
+}
+
+/// The manager of the app that was built, for commands that inject state.
+///
+/// `Manager` is not `Clone`-able out of a webview thread any other way, and
+/// the handler runs on worker threads that have no other route back to the
+/// app. One slot, set once by [`App::new`] before the event loop starts.
+static CURRENT_MANAGER: std::sync::OnceLock<Option<Arc<Manager>>> = std::sync::OnceLock::new();
+
+/// The manager of the running app, for injected command arguments.
+///
+/// # Panics
+///
+/// Panics when no app has been built yet: a command only runs from a built
+/// app's IPC handler, so this means the argument was injected outside one.
+pub fn manager() -> Arc<Manager> {
+    CURRENT_MANAGER
+        .get()
+        .and_then(|manager| manager.clone())
+        .expect("rattlekit::manager() called before any app was built")
 }
 
 /// The origins the embedded app is served from. wry serves a custom
@@ -924,7 +1116,6 @@ mod tests {
         assert!(!ipc_accepted(small, Some("ab"), Some("cd")));
         assert!(!ipc_accepted(small, None, Some("ab")));
     }
-
 
     #[test]
     fn delivery_prunes_closed_webviews() {
@@ -1051,6 +1242,26 @@ mod tests {
             &self,
             _window: WindowId,
             _title: &str,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn window_action(
+            &self,
+            _window: WindowId,
+            _action: rattlekit_runtime::WindowAction,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn set_devtools(
+            &self,
+            _webview: WebviewId,
+            _open: bool,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn set_close_hook(
+            &self,
+            _hook: rattlekit_runtime::CloseHook,
         ) -> Result<(), rattlekit_runtime::RuntimeError> {
             Ok(())
         }
@@ -1181,6 +1392,26 @@ mod tests {
         ) -> Result<(), rattlekit_runtime::RuntimeError> {
             Ok(())
         }
+        fn window_action(
+            &self,
+            _window: WindowId,
+            _action: rattlekit_runtime::WindowAction,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn set_devtools(
+            &self,
+            _webview: WebviewId,
+            _open: bool,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn set_close_hook(
+            &self,
+            _hook: rattlekit_runtime::CloseHook,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
         fn focus_window(&self, _window: WindowId) {}
         fn close_window(&self, window: WindowId) -> Result<(), rattlekit_runtime::RuntimeError> {
             self.closed.lock().expect("closed").push(window);
@@ -1260,6 +1491,180 @@ mod tests {
         ] {
             assert!(error.to_string().contains("main"), "{error}");
         }
+    }
+
+    /// A backend that records the window actions and devtools calls it got,
+    /// so the AppHandle wrappers can be checked without a real window.
+    #[cfg(feature = "wry")]
+    #[derive(Default)]
+    struct RecordingBackend {
+        actions: Mutex<Vec<(WindowId, rattlekit_runtime::WindowAction)>>,
+        devtools: Mutex<Vec<(WebviewId, bool)>>,
+    }
+
+    #[cfg(feature = "wry")]
+    impl rattlekit_runtime::RuntimeBackend for RecordingBackend {
+        fn create_window(
+            &self,
+            _attrs: rattlekit_runtime::WindowAttributes,
+        ) -> Result<WindowId, rattlekit_runtime::RuntimeError> {
+            Ok(WindowId(0))
+        }
+        fn create_webview(
+            &self,
+            _window: WindowId,
+            _attrs: rattlekit_runtime::WebviewAttributes,
+        ) -> Result<WebviewId, rattlekit_runtime::RuntimeError> {
+            Ok(WebviewId(0))
+        }
+        fn set_window_title(
+            &self,
+            _window: WindowId,
+            _title: &str,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn window_action(
+            &self,
+            window: WindowId,
+            action: rattlekit_runtime::WindowAction,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            self.actions.lock().expect("actions").push((window, action));
+            Ok(())
+        }
+        fn set_devtools(
+            &self,
+            webview: WebviewId,
+            open: bool,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            self.devtools
+                .lock()
+                .expect("devtools")
+                .push((webview, open));
+            Ok(())
+        }
+        fn set_close_hook(
+            &self,
+            _hook: rattlekit_runtime::CloseHook,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn focus_window(&self, _window: WindowId) {}
+        fn close_window(&self, _window: WindowId) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn run_on_main_thread(
+            &self,
+            _f: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn evaluate_script(
+            &self,
+            _webview: WebviewId,
+            _js: &str,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn event_proxy(&self) -> rattlekit_runtime::EventProxy {
+            rattlekit_runtime::EventProxy::new(|_| Ok(()))
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
+    fn window_controls_reach_the_backend_by_label() {
+        use rattlekit_runtime::WindowAction;
+        let backend = Arc::new(RecordingBackend::default());
+        let page_tokens = Arc::new(Mutex::new(HashMap::new()));
+        let handle = AppHandle {
+            handle: RuntimeHandle::new(backend.clone()),
+            windows: Arc::new(Mutex::new(HashMap::from([(
+                "main".to_string(),
+                WindowId(7),
+            )]))),
+            webviews: Arc::new(Mutex::new(HashMap::from([(
+                "main".to_string(),
+                WebviewId(3),
+            )]))),
+            webview_factory: test_factory(Arc::clone(&page_tokens)),
+            page_tokens,
+        };
+        handle.set_size("main", 640, 480).expect("size");
+        handle
+            .set_min_size("main", Some(320), Some(240))
+            .expect("min");
+        handle.center("main").expect("center");
+        handle.set_visible("main", false).expect("hide");
+        handle.set_minimized("main", true).expect("minimize");
+        handle.set_maximized("main", true).expect("maximize");
+        handle.set_fullscreen("main", true).expect("fullscreen");
+        assert_eq!(
+            *backend.actions.lock().expect("actions"),
+            [
+                (
+                    WindowId(7),
+                    WindowAction::SetSize {
+                        width: 640,
+                        height: 480
+                    }
+                ),
+                (
+                    WindowId(7),
+                    WindowAction::SetMinSize {
+                        width: Some(320),
+                        height: Some(240)
+                    }
+                ),
+                (WindowId(7), WindowAction::Center),
+                (WindowId(7), WindowAction::Hide),
+                (WindowId(7), WindowAction::Minimize),
+                (WindowId(7), WindowAction::Maximize),
+                (WindowId(7), WindowAction::SetFullscreen(true)),
+            ]
+        );
+        // An unknown label is refused before reaching the runtime.
+        assert!(handle.set_size("nope", 1, 1).is_err());
+
+        handle.set_devtools("main", true).expect("devtools");
+        assert_eq!(
+            *backend.devtools.lock().expect("devtools"),
+            [(WebviewId(3), true)]
+        );
+        assert!(handle.set_devtools("nope", true).is_err());
+    }
+
+    #[test]
+    fn app_data_dir_is_keyed_by_identifier_and_platform_layout() {
+        use std::ffi::OsString;
+        let home = Some(OsString::from("/home/u"));
+        let xdg = Some(OsString::from("/data"));
+        let appdata = Some(OsString::from("C:\\Users\\u\\AppData\\Roaming"));
+        let dir = data_dir_from(
+            "com.example.app",
+            xdg.clone(),
+            home.clone(),
+            appdata.clone(),
+        )
+        .expect("a base dir");
+        assert!(dir.ends_with("com.example.app"), "{dir:?}");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                dir,
+                std::path::Path::new("/home/u/Library/Application Support/com.example.app")
+            );
+        } else if cfg!(target_os = "windows") {
+            assert!(dir.starts_with("C:\\Users\\u\\AppData\\Roaming"));
+        } else {
+            // XDG_DATA_HOME wins; without it, ~/.local/share is the fallback.
+            assert_eq!(dir, std::path::Path::new("/data/com.example.app"));
+            assert_eq!(
+                data_dir_from("com.example.app", None, home, appdata),
+                Some(std::path::Path::new("/home/u/.local/share/com.example.app").into())
+            );
+        }
+        // No home and no platform variable: no directory to name.
+        assert_eq!(data_dir_from("com.example.app", None, None, None), None);
     }
 
     #[test]
@@ -1381,6 +1786,7 @@ mod tests {
         assert!(!token_matches(None, None));
     }
 
+    #[cfg(feature = "wry")]
     #[test]
     fn a_label_keeps_one_page_token() {
         let tokens = Mutex::new(HashMap::new());
@@ -1406,6 +1812,7 @@ mod tests {
         assert!(!script.contains("https://evil.example"));
     }
 
+    #[cfg(feature = "wry")]
     #[test]
     fn page_tokens_are_random_hex() {
         let first = page_token();

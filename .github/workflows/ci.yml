@@ -62,3 +62,84 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test
         run: cargo test --workspace
+
+  # A generated app must build: catches a template that init writes but the
+  # framework cannot compile (bad identifier, stale git tag in the host).
+  init:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install webview system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config
+      - name: Install the CLI
+        run: cargo install --path crates/rattlekit-cli
+      - name: Scaffold an app
+        run: rattlekit init smoke-app --name smoke --ci
+      - name: Build the generated host
+        working-directory: smoke-app/host
+        # The generated host pins the released git tag, so patch the framework
+        # to this checkout: the build tests the code in the PR, not the tag.
+        run: |
+          RATTLEKIT_CONFIG="$GITHUB_WORKSPACE/smoke-app/rattlekit.json" cargo build \
+            --config "patch.\"https://github.com/RONNCC/rattlekit\".rattlekit.path=\"$GITHUB_WORKSPACE/crates/rattlekit\"" \
+            --config "patch.\"https://github.com/RONNCC/rattlekit\".rattlekit-build.path=\"$GITHUB_WORKSPACE/crates/rattlekit-build\""
+
+  # Every example config and the init template must match the published schema.
+  schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install check-jsonschema
+        run: pip install check-jsonschema
+      - name: Validate example configs and the app template
+        run: |
+          sed -e 's/{{name}}/smoke/g' -e 's/{{version}}/0.0.1/g' \
+            crates/rattlekit-cli/templates/app/rattlekit.json > "$RUNNER_TEMP/template.json"
+          check-jsonschema --schemafile schema/rattlekit.schema.json \
+            examples/*/rattlekit.json "$RUNNER_TEMP/template.json"
+
+  # Headless (no wry) and backend builds: the wry default hides code that only
+  # compiles without it, and the backend ABI is Linux-only.
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install webview system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config
+      - name: Build without default features
+        run: cargo build --workspace --no-default-features
+      - name: Build with the backend feature
+        run: cargo build --workspace --features backend
+
+  # End to end: the host builds, embeds the UI, and runs until killed. The
+  # smoke stage opens a window, so it needs a display.
+  build-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install webview system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config xvfb
+      - name: Run the build chain
+        run: xvfb-run --auto-servernum bash examples/build-chain/run.sh
+
+  # Windows is untested (see README): build only, no tests. It still catches
+  # a cfg-gated compile break in the runtime.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --workspace

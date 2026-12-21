@@ -8,7 +8,7 @@
 //! Proc macros cannot emit `cargo:rerun-if-changed`; the app's build script
 //! does that through `rattlekit-build`.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use proc_macro::TokenStream;
@@ -17,7 +17,7 @@ use quote::{format_ident, quote};
 use rattlekit_config::Config;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{FnArg, Path as CommandPath, ReturnType, Token, Type};
+use syn::{FnArg, Ident, Path as CommandPath, ReturnType, Token, Type};
 
 /// Expands to a `rattlekit::Context` with the app configuration and embedded assets.
 ///
@@ -111,6 +111,34 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 /// A payload that does not deserialize returns
 /// `rattlekit::ipc::InvokeError::InvalidPayload` with the serde error.
 ///
+/// # Injected arguments
+///
+/// An argument is not part of the payload when its type is one of these:
+///
+/// - `&rattlekit::Manager`, `std::sync::Arc<rattlekit::Manager>`, or
+///   `rattlekit::Manager` (by value: a clone of the shared handle),
+/// - any path ending in `AppHandle` (`&AppHandle`, `Arc<AppHandle>`, or by
+///   value, which needs `wry`),
+///
+/// Injected arguments do not count towards the payload shape, and they keep
+/// their position in the call:
+///
+/// ```ignore
+/// #[rattlekit::command]
+/// fn greet(state: &Manager, name: String) -> Result<String, String> {
+///     let prefix = state.state::<Greeting>().prefix;
+///     Ok(format!("{prefix}, {name}"))
+/// } // takes `{"name": "world"}`, like `fn greet(name: String)`
+/// ```
+///
+/// The manager is the app's own, so `Manager::state::<T>()` reads what
+/// `Builder::manage` inserted, and while the app runs it also holds the
+/// `AppHandle`.
+///
+/// The calling window's label is not injectable yet: `#[command(window)]`
+/// on the argument named `window` is reserved and rejected, because the IPC
+/// envelope (`rattlekit::ipc::Invoke`) does not carry the label.
+///
 /// # Errors
 ///
 /// The function must return `Result<T, E>` with `T: Serialize` and
@@ -128,12 +156,12 @@ pub fn generate_handler(input: TokenStream) -> TokenStream {
 ///
 /// # Dependencies
 ///
-/// The generated code names `::rattlekit`, `::serde`, `::serde_json`, and
-/// `::std`, so the crate using it must depend on all four: `rattlekit`,
-/// `serde` (with the `derive` feature, for the multi-argument payload
-/// struct), `serde_json`, and `std`. `E` only needs `Display` and
-/// `Serialize`. No re-exports are provided; add them to your own
-/// `Cargo.toml`.
+/// The generated code names `::rattlekit` and `::std` only: serde comes
+/// through `rattlekit`'s re-exports (`::rattlekit::serde` and
+/// `::rattlekit::serde_json`), so a crate using this macro needs no direct
+/// serde dependency. `E` only needs `Display` and `Serialize`.
+/// `#[derive]`s of your own still need serde with the `derive` feature in
+/// your `Cargo.toml`, which `rattlekit` turns on for you.
 #[proc_macro_attribute]
 pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand_command(attr.into(), item.into())
@@ -157,6 +185,9 @@ struct CommandAttr {
     code: Option<syn::LitStr>,
     payload: Option<(PayloadShape, Span)>,
     raw: bool,
+    /// `window`: inject the calling window's label into the argument named
+    /// `window` instead of deserializing it from the payload.
+    window: bool,
 }
 
 impl Parse for CommandAttr {
@@ -170,6 +201,12 @@ impl Parse for CommandAttr {
                         return Err(syn::Error::new(ident.span(), "duplicate `raw` argument"));
                     }
                     attr.raw = true;
+                }
+                "window" => {
+                    if attr.window {
+                        return Err(syn::Error::new(ident.span(), "duplicate `window` argument"));
+                    }
+                    attr.window = true;
                 }
                 "code" => {
                     input.parse::<Token![=]>()?;
@@ -202,7 +239,7 @@ impl Parse for CommandAttr {
                     return Err(syn::Error::new(
                         ident.span(),
                         format!(
-                            "unknown #[command] argument `{other}`: expected `raw`, `code = \"...\"` or `payload = \"...\"`"
+                            "unknown #[command] argument `{other}`: expected `raw`, `window`, `code = \"...\"` or `payload = \"...\"`"
                         ),
                     ))
                 }
@@ -248,7 +285,10 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
     let block = &func.block;
     let output = &func.sig.output;
 
-    let mut params = Vec::new();
+    // Every argument in order: its name, its type, and whether it is
+    // injected (the manager or the app handle) instead of taken from the
+    // payload.
+    let mut params: Vec<Param> = Vec::new();
     for input in &func.sig.inputs {
         match input {
             FnArg::Receiver(receiver) => {
@@ -257,94 +297,150 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
                     "commands cannot take self",
                 ))
             }
-            FnArg::Typed(arg) => match &*arg.pat {
-                syn::Pat::Ident(pat) => params.push((pat.ident.clone(), (*arg.ty).clone())),
-                other => {
+            FnArg::Typed(arg) => {
+                let syn::Pat::Ident(pat) = &*arg.pat else {
                     return Err(syn::Error::new_spanned(
-                        other,
+                        &arg.pat,
                         "command arguments must be plain identifiers",
-                    ))
-                }
-            },
+                    ));
+                };
+                let ty = (*arg.ty).clone();
+                let injected = match injection(&ty, &pat.ident, attr.window) {
+                    Ok(injected) => injected,
+                    Err(error) => return Err(syn::Error::new_spanned(&arg.ty, error)),
+                };
+                params.push(Param {
+                    ident: pat.ident.clone(),
+                    ty,
+                    injected,
+                });
+            }
         }
     }
+    // The payload arguments, in declaration order.
+    let payload_params: Vec<&Param> = params
+        .iter()
+        .filter(|param| param.injected.is_none())
+        .collect();
     let inputs = &func.sig.inputs;
-    let field_idents: Vec<_> = params.iter().map(|(ident, _)| ident).collect();
-    let field_tys: Vec<_> = params.iter().map(|(_, ty)| ty).collect();
+    let field_idents: Vec<_> = payload_params.iter().map(|param| &param.ident).collect();
+    let field_tys: Vec<_> = payload_params.iter().map(|param| &param.ty).collect();
 
     // Payload parsing and the call into the original function. The shape
-    // depends on the argument count unless the attribute overrides it.
+    // depends on the payload argument count unless the attribute overrides it.
     let shape = match attr.payload {
         Some((shape, _)) => Some(shape),
-        None => match params.len() {
+        None => match payload_params.len() {
             0 => None,
             1 => Some(PayloadShape::Arg),
             _ => Some(PayloadShape::Object),
         },
     };
     if let Some((_, span)) = attr.payload {
-        if matches!(shape, Some(PayloadShape::Object)) && params.is_empty() {
+        if matches!(shape, Some(PayloadShape::Object)) && payload_params.is_empty() {
             return Err(syn::Error::new(
                 span,
-                "an object payload needs at least one argument",
+                "an object payload needs at least one non-injected argument",
             ));
         }
-        if matches!(shape, Some(PayloadShape::Arg)) && params.len() != 1 {
+        if matches!(shape, Some(PayloadShape::Arg)) && payload_params.len() != 1 {
             return Err(syn::Error::new(
                 span,
-                "`payload = \"arg\"` needs exactly one argument",
+                "`payload = \"arg\"` needs exactly one non-injected argument",
             ));
         }
     }
     // `raw`: the function takes the `Invoke` and returns the response itself.
+    // Injected arguments are still allowed, and keep their position.
     let body = if attr.raw {
-        if params.len() != 1 {
+        if payload_params.len() != 1 {
             return Err(syn::Error::new(
                 ident.span(),
                 "`#[command(raw)]` needs exactly one argument, the `Invoke`",
             ));
         }
-        quote! { #ident(invoke) }
+        // The raw argument is the `Invoke`, whatever its name (`invoke`,
+        // `_invoke`).
+        let call = call_args(&params, || Some(quote! { invoke }));
+        quote! { #ident(#call) }
     } else {
         let err_ty = result_types(output)?.1;
         let code = match &attr.code {
             Some(code) => quote! { ::std::string::String::from(#code) },
-            None => quote! {
-                ::std::any::type_name::<#err_ty>()
-                    .rsplit("::")
-                    .next()
-                    .unwrap_or("error")
-                    .to_string()
-            },
+            None => {
+                let name = match &err_ty {
+                    // `Result<T, E>`: the error type's short name.
+                    Some(err_ty) => quote! {
+                        ::std::any::type_name::<#err_ty>()
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or("error")
+                    },
+                    // A result alias hides its error type, so the code is
+                    // the alias's own name (`Result`), not the hidden error's.
+                    None => {
+                        let Ok(Type::Path(path)) = ty_of(output) else {
+                            return Err(syn::Error::new_spanned(
+                                output,
+                                "commands must return Result<T, E>",
+                            ));
+                        };
+                        let name = path
+                            .path
+                            .segments
+                            .last()
+                            .map(|segment| segment.ident.to_string())
+                            .unwrap_or_else(|| "error".into());
+                        quote! { #name }
+                    }
+                };
+                quote! { ::std::string::String::from(#name) }
+            }
         };
+        // `arg` is the deserialized payload argument, when there is one.
         let call = match shape {
-            None => quote! { #ident() },
-            Some(PayloadShape::Arg) => quote! {
-                let arg = ::serde_json::from_value(invoke.payload().clone())
-                    .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
-                #ident(arg)
-            },
-            Some(PayloadShape::Object) => quote! {
-                #[derive(::serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct #args_ident {
-                    #(#field_idents: #field_tys,)*
+            None => {
+                let call = call_args(&params, || None);
+                quote! { #ident(#call) }
+            }
+            Some(PayloadShape::Arg) => {
+                let call = call_args(&params, || Some(quote! { arg }));
+                quote! {
+                    let arg = ::rattlekit::serde_json::from_value(invoke.payload().clone())
+                        .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
+                    #ident(#call)
                 }
-                let #args_ident { #(#field_idents,)* } = ::serde_json::from_value(invoke.payload().clone())
-                    .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
-                #ident(#(#field_idents),*)
-            },
+            }
+            Some(PayloadShape::Object) => {
+                let call = call_args(&params, || None);
+                quote! {
+                    #[allow(non_camel_case_types)]
+                    #[derive(::rattlekit::serde::Deserialize)]
+                    #[serde(crate = "::rattlekit::serde", deny_unknown_fields)]
+                    struct #args_ident {
+                        #(#field_idents: #field_tys,)*
+                    }
+                    let #args_ident { #(#field_idents,)* } = ::rattlekit::serde_json::from_value(invoke.payload().clone())
+                        .map_err(|err| ::rattlekit::ipc::InvokeError::InvalidPayload(err.to_string()))?;
+                    #ident(#call)
+                }
+            }
         };
         quote! {
             match { #call } {
-                ::std::result::Result::Ok(value) => ::serde_json::to_value(value)
+                ::std::result::Result::Ok(value) => ::rattlekit::serde_json::to_value(value)
                     .map_err(|_| ::rattlekit::ipc::InvokeError::Backend),
                 ::std::result::Result::Err(err) => ::std::result::Result::Err(
                     ::rattlekit::ipc::InvokeError::App {
                         code: #code,
                         message: ::std::string::ToString::to_string(&err),
-                        data: ::serde_json::to_value(&err)
-                            .unwrap_or(::serde_json::Value::Null),
+                        // `Serialize` errors become `data`; the rest (like
+                        // `rattlekit::Error`) give null. The inherent method
+                        // on `&T: Serialize` wins over the blanket trait.
+                        data: {
+                            use ::rattlekit::ipc::{ErrorData, NullData as _};
+                            ErrorData(&err).error_data()
+                        },
                     },
                 ),
             }
@@ -365,7 +461,24 @@ fn expand_command(attr: TokenStream2, input: TokenStream2) -> syn::Result<TokenS
     })
 }
 
-fn result_types(output: &ReturnType) -> syn::Result<(Type, Type)> {
+/// The type a return type names (`-> T` gives `T`).
+fn ty_of(output: &ReturnType) -> syn::Result<&Type> {
+    match output {
+        ReturnType::Type(_, ty) => Ok(ty),
+        ReturnType::Default => Err(syn::Error::new_spanned(
+            output,
+            "commands must return Result<T, E>",
+        )),
+    }
+}
+
+/// The ok and error types of a command's return type.
+///
+/// `Result<T, E>` gives both. A result alias with one argument gives only
+/// the ok type: its error type is the alias's default, which the macro
+/// cannot see, so the error is `None`. Anything else is an error, never a
+/// silent `()`.
+fn result_types(output: &ReturnType) -> syn::Result<(Type, Option<Type>)> {
     let err = || syn::Error::new_spanned(output, "commands must return Result<T, E>");
     let ReturnType::Type(_, ty) = output else {
         return Err(err());
@@ -384,9 +497,160 @@ fn result_types(output: &ReturnType) -> syn::Result<(Type, Type)> {
         syn::GenericArgument::Type(ty) => Some(ty.clone()),
         _ => None,
     });
-    match (types.next(), types.next()) {
-        (Some(ok), Some(err_ty)) => Ok((ok, err_ty)),
+    match (types.next(), types.next(), types.next()) {
+        (Some(ok), Some(err_ty), None) => Ok((ok, Some(err_ty))),
+        // A result alias (`rattlekit::Result<T>`, `anyhow::Result<T>`) hides
+        // its error type behind a default.
+        (Some(ok), None, None) => Ok((ok, None)),
         _ => Err(err()),
+    }
+}
+
+/// One command argument: its name, its declared type, and `Some` when it is
+/// injected (and how) instead of taken from the payload.
+struct Param {
+    ident: Ident,
+    ty: Type,
+    injected: Option<Injection>,
+}
+
+/// What an injected argument receives.
+#[derive(Clone, Copy)]
+enum Injection {
+    /// The app's `Manager`.
+    Manager,
+    /// The `AppHandle` managed while the app runs.
+    AppHandle,
+}
+
+/// `Some(kind)` when the argument is injected instead of deserialized,
+/// `None` when it is a payload argument. `window` is `#[command(window)]`,
+/// which marks the argument named `window`.
+fn injection(ty: &Type, ident: &Ident, window: bool) -> Result<Option<Injection>, String> {
+    if window {
+        return window_arg(ty, ident);
+    }
+    Ok(match core_type(ty).as_deref() {
+        Some("Manager") => Some(Injection::Manager),
+        Some("AppHandle") => Some(Injection::AppHandle),
+        _ => None,
+    })
+}
+
+/// The innermost named type: references and the shared wrappers (`Arc`,
+/// `Rc`, `Box`) are peeled, so `&std::sync::Arc<Manager>` is `Manager`.
+fn core_type(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Reference(reference) => core_type(&reference.elem),
+        Type::Path(path) => {
+            let segment = path.path.segments.last()?;
+            let name = segment.ident.to_string();
+            if !matches!(name.as_str(), "Arc" | "Rc" | "Box") {
+                return Some(name);
+            }
+            let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+                return Some(name);
+            };
+            args.args
+                .iter()
+                .find_map(|arg| match arg {
+                    syn::GenericArgument::Type(ty) => core_type(ty),
+                    _ => None,
+                })
+                .or(Some(name))
+        }
+        _ => None,
+    }
+}
+
+/// The window-label rule: `#[command(window)]` is reserved but rejected.
+/// `Invoke` carries no window label (only id, command, payload and token), and
+/// dispatch gets the label outside the handler, so nothing injectable holds
+/// it. The argument must still be named `window` and be `&str`/`String`, so
+/// the code is right for when the label is plumbed through.
+fn window_arg(ty: &Type, ident: &Ident) -> Result<Option<Injection>, String> {
+    if ident != "window" {
+        return Err(format!(
+            "`#[command(window)]` must be on the argument named `window`, not `{ident}`"
+        ));
+    }
+    let is_label = match ty {
+        Type::Reference(reference) => is_label_type(&reference.elem),
+        other => is_label_type(other),
+    };
+    if !is_label {
+        return Err("`#[command(window)]` needs `&str` or `String`".into());
+    }
+    Err(
+        "`#[command(window)]` is not supported yet: the IPC envelope (`Invoke`) carries no \
+         window label, so a command cannot know which window called it"
+            .into(),
+    )
+}
+
+fn is_label_type(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path) if path.path.is_ident("str") || path.path.is_ident("String"))
+}
+
+/// A path as written, spaces removed: `a::get`.
+fn path_text(path: &CommandPath) -> String {
+    quote!(#path).to_string().replace(' ', "")
+}
+
+/// The argument list of the call into the user's function: injected arguments
+/// are built from the runtime, payload arguments from `payload` (the
+/// expression that binds them, or `None` to use their own names, as the
+/// object shape does).
+fn call_args(params: &[Param], payload: impl Fn() -> Option<TokenStream2>) -> TokenStream2 {
+    let args = params.iter().map(
+        |Param {
+             ident,
+             ty,
+             injected,
+         }| {
+            if injected.is_none() {
+                return payload().unwrap_or_else(|| quote! { #ident });
+            }
+            injection_expr(ty, injected.unwrap())
+        },
+    );
+    quote! { #(#args),* }
+}
+
+/// The expression for an injected argument, matching its declared type: a
+/// reference borrows, `Arc<T>` takes the shared handle, a bare `Manager` a
+/// clone.
+fn injection_expr(ty: &Type, kind: Injection) -> TokenStream2 {
+    let by_ref = matches!(ty, Type::Reference(_));
+    let arc = matches!(
+        ty,
+        Type::Reference(reference) if matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Arc"))
+    ) || matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Arc"));
+    match kind {
+        Injection::Manager => match (by_ref, arc) {
+            (true, true) => quote! { &::rattlekit::manager() },
+            (true, false) => quote! { &*::rattlekit::manager() },
+            (false, true) => quote! { ::rattlekit::manager() },
+            (false, false) => quote! { ::rattlekit::Manager::clone(&::rattlekit::manager()) },
+        },
+        Injection::AppHandle => match (by_ref, arc) {
+            (true, true) => {
+                quote! { &::rattlekit::manager().state::<::rattlekit::app::AppHandle>() }
+            }
+            (true, false) => {
+                quote! { &*::rattlekit::manager().state::<::rattlekit::app::AppHandle>() }
+            }
+            (false, true) => {
+                quote! { ::rattlekit::manager().state::<::rattlekit::app::AppHandle>() }
+            }
+            // The handle lives in the manager behind an Arc and is not `Clone`,
+            // so it cannot be given away by value.
+            (false, false) => quote! {
+                compile_error!(
+                    "an injected `AppHandle` must be `&AppHandle` or `Arc<AppHandle>`"
+                )
+            },
+        },
     }
 }
 
@@ -543,7 +807,9 @@ impl Parse for CommandList {
 
 fn expand_handler(input: TokenStream2) -> syn::Result<TokenStream2> {
     let commands: CommandList = syn::parse2(input)?;
-    let mut seen = HashSet::new();
+    // Command name -> the first path that used it. Dispatch matches on the
+    // last segment, so `a::get` and `b::get` would silently be one arm.
+    let mut seen: HashMap<String, CommandPath> = HashMap::new();
     let mut arms = Vec::with_capacity(commands.0.len());
 
     for path in &commands.0 {
@@ -551,10 +817,12 @@ fn expand_handler(input: TokenStream2) -> syn::Result<TokenStream2> {
             return Err(syn::Error::new_spanned(path, "empty command path"));
         };
         let name = segment.ident.to_string();
-        if !seen.insert(name.clone()) {
+        if let Some(first) = seen.insert(name.clone(), path.clone()) {
+            let first = path_text(&first);
+            let second = path_text(path);
             return Err(syn::Error::new_spanned(
                 path,
-                format!("duplicate command `{name}`"),
+                format!("duplicate command `{name}`: `{first}` and `{second}`"),
             ));
         }
         // `#[command]` emits the wrapper as `__cmd__<name>` next to the function.
@@ -695,6 +963,131 @@ mod command_tests {
     #[test]
     fn unknown_attribute_argument_is_rejected() {
         assert!(try_expand("nope = \"x\"", "fn f() -> Result<(), String> { Ok(()) }").is_err());
+    }
+
+    #[test]
+    fn manager_argument_is_injected_not_deserialized() {
+        let output = expand_with(
+            "",
+            "fn greet(state: &Manager, name: String) -> Result<String, String> { Ok(name) }",
+        );
+        // One argument left: the payload is that argument itself, not an
+        // object with a `state` field, and the call passes the manager.
+        assert!(!output.contains("__RattleKitgreetArgs"), "{output}");
+        assert!(!output.contains("__RattleKitgreetArgs"), "{output}");
+        assert!(
+            output.contains("greet (& * :: rattlekit :: manager () , arg)"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn manager_alone_leaves_no_payload() {
+        let output = expand_with(
+            "",
+            "fn who(state: &Manager) -> Result<u32, String> { Ok(0) }",
+        );
+        assert!(!output.contains("from_value"), "{output}");
+        assert!(!output.contains("__RattleKitwhoArgs"), "{output}");
+    }
+
+    #[test]
+    fn manager_by_value_is_cloned() {
+        let output = expand_with(
+            "",
+            "fn f(state: Arc<Manager>) -> Result<u32, String> { Ok(0) }",
+        );
+        assert!(
+            output.contains("f (:: rattlekit :: manager ())"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn app_handle_argument_is_injected() {
+        let output = expand_with(
+            "",
+            "fn f(handle: &AppHandle, n: u32) -> Result<u32, String> { Ok(n) }",
+        );
+        assert!(
+            output.contains(
+                "& * :: rattlekit :: manager () . state :: < :: rattlekit :: app :: AppHandle > ()"
+            ),
+            "{output}"
+        );
+        assert!(!output.contains("__RattleKitfArgs"), "{output}");
+    }
+
+    #[test]
+    fn window_argument_is_rejected_until_the_label_is_plumbed_through() {
+        let err = try_expand(
+            "window",
+            "fn f(window: &str) -> Result<u32, String> { Ok(0) }",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("not supported yet"), "{err}");
+        assert!(err.contains("no window label"), "{err}");
+    }
+
+    #[test]
+    fn window_attribute_needs_the_window_argument_and_a_string() {
+        for source in [
+            "fn f(label: &str) -> Result<u32, String> { Ok(0) }",
+            "fn f(window: u32) -> Result<u32, String> { Ok(0) }",
+        ] {
+            assert!(try_expand("window", source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn result_alias_gives_the_ok_type() {
+        let output = expand("fn f() -> rattlekit::Result<u32> { Ok(0) }");
+        // The error type is the alias's default, so the code is its name.
+        assert!(output.contains("String :: from (\"Result\")"), "{output}");
+        // A non-Result return is an error, not a silent `()`.
+        assert!(try_expand("", "fn f() -> u32 { 0 }").is_err());
+        assert!(try_expand("", "fn f() -> Option<u32> { None }").is_err());
+    }
+
+    #[test]
+    fn anyhow_result_alias_names_the_alias_as_the_error() {
+        let output = expand("fn f() -> anyhow::Result<u32> { Ok(0) }");
+        assert!(output.contains("String :: from (\"Result\")"), "{output}");
+    }
+
+    #[test]
+    fn generated_code_uses_the_crate_reexports() {
+        let output = expand("fn add(a: u32, b: u32) -> Result<u32, String> { Ok(a + b) }");
+        assert!(output.contains(":: rattlekit :: serde_json"), "{output}");
+        assert!(
+            output.contains(":: rattlekit :: serde :: Deserialize"),
+            "{output}"
+        );
+        // Every serde use goes through the crate re-export: once those are
+        // removed, no serde path is left.
+        let outside = output
+            .replace("rattlekit :: serde_json", "")
+            .replace("rattlekit :: serde", "")
+            // The derive's helper attribute, not a crate path.
+            .replace(
+                "# [serde (crate = \"::rattlekit::serde\" , deny_unknown_fields)]",
+                "",
+            );
+        assert!(
+            !outside.contains("serde"),
+            "serde used outside the re-export: {output}"
+        );
+    }
+
+    #[test]
+    fn duplicate_command_names_are_rejected_naming_both_paths() {
+        let err = expand_handler("a::get, b::get".parse().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("duplicate command `get`"), "{err}");
+        assert!(err.contains("a::get"), "{err}");
+        assert!(err.contains("b::get"), "{err}");
     }
 }
 

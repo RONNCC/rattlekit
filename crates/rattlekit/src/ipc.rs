@@ -70,6 +70,30 @@ impl Invoke {
 /// What a command returns to the frontend.
 pub type InvokeResponse = Result<Value, InvokeError>;
 
+/// Carrier for the error `data` of an `InvokeError::App`: `value` as JSON,
+/// or null when it is not `Serialize`.
+///
+/// The `#[command]` wrapper builds `ErrorData(&err)` and calls
+/// `error_data()`, so a command's error type only needs `Display`. Every type
+/// gets the [trait](NullData) method; a `&T` where `T: Serialize` also has the
+/// inherent one below, and an inherent method wins over a trait method.
+pub struct ErrorData<T>(pub T);
+
+/// Every error type: null data, no `Serialize` needed.
+pub trait NullData {
+    fn error_data(&self) -> Value {
+        Value::Null
+    }
+}
+impl<T> NullData for T {}
+
+/// The `Serialize` half, picked over [`NullData`] for a `&T` that implements it.
+impl<T: Serialize> ErrorData<&T> {
+    pub fn error_data(&self) -> Value {
+        serde_json::to_value(self.0).unwrap_or(Value::Null)
+    }
+}
+
 /// Why a command failed. Serialized to the frontend as
 /// `{"error": "<message>", "code": "<stable code>"}`, plus `data` for
 /// [`InvokeError::App`].

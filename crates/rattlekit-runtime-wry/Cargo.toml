@@ -11,3 +11,16 @@ rattlekit-runtime = { path = "../rattlekit-runtime" }
 wry = "0.55"
 tao = "0.35"
 thiserror = "2"
+
+# The macOS app/Edit menu (Cmd+C/V/A/Z/Q in inputs). tao 0.35 carries no menu
+# API, so the menu is built on AppKit directly, on macOS only.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "std",
+] }
+objc2-foundation = { version = "0.3", features = ["NSString", "std"] }

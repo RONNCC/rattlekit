@@ -1,8 +1,6 @@
-use rattlekit::ipc::{Invoke, InvokeResponse};
-
-#[rattlekit::command(raw)]
-fn ping(invoke: Invoke) -> InvokeResponse {
-    Ok(invoke.payload().clone())
+#[rattlekit::command]
+fn ping(at: Option<u64>) -> Result<rattlekit::serde_json::Value, String> {
+    Ok(rattlekit::serde_json::json!({ "at": at }))
 }
 
 fn main() -> rattlekit::Result<()> {

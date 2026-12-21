@@ -86,15 +86,51 @@ pub fn run_hook(command: &str, label: &str) -> Result<(), String> {
 }
 
 /// Start a configured hook command in the background, if non-empty.
-/// The caller owns the child and must stop it.
+/// The caller owns the child and must stop it with [`stop_hook`].
+///
+/// On unix the hook leads its own process group, so stopping it also stops
+/// the server it started (`sh -c "vite"` would otherwise orphan vite).
 pub fn spawn_hook(command: &str, label: &str) -> Result<Option<Child>, String> {
     if command.trim().is_empty() {
         return Ok(None);
     }
-    shell(command)
-        .spawn()
+    let mut cmd = shell(command);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn()
         .map(Some)
         .map_err(|e| format!("{label} failed to start `{command}`: {e}"))
+}
+
+/// Stop a hook started by [`spawn_hook`] and reap it.
+///
+/// Unix: signal the whole process group, not just the shell, so the dev
+/// server goes too. Windows has no process groups here: stop the shell only.
+pub fn stop_hook(mut hook: Child) {
+    #[cfg(unix)]
+    {
+        let group = format!("-{}", hook.id());
+        let signal = |sig: &str| {
+            // The group may already be gone: its stderr is noise.
+            let _ = Command::new("kill")
+                .args([sig, "--", &group])
+                .stderr(std::process::Stdio::null())
+                .status();
+        };
+        signal("-TERM");
+        // A dev server may ignore TERM: wait a moment, then force the group.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline && matches!(hook.try_wait(), Ok(None)) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        signal("-KILL");
+    }
+    #[cfg(not(unix))]
+    let _ = hook.kill();
+    let _ = hook.wait();
 }
 
 /// One-line verdict for `rattlekit doctor`.
@@ -120,6 +156,41 @@ pub fn frontend_dir(config_path: &Path, config: &Config) -> Option<PathBuf> {
     }
     let base = config_path.parent().unwrap_or(Path::new("."));
     Some(base.join(&config.build.frontend_dist))
+}
+
+/// Resolve `frontendDist` to an existing directory, or say what to fix.
+pub fn require_frontend(config_path: &Path, config: &Config) -> Result<PathBuf, String> {
+    let frontend = frontend_dir(config_path, config).ok_or_else(|| {
+        "`build.frontendDist` is not set in rattlekit.json\n  set it to your frontend directory"
+            .to_string()
+    })?;
+    if frontend.is_dir() {
+        Ok(frontend)
+    } else {
+        Err(format!(
+            "frontend assets not found at `{}`\n  set `build.frontendDist` in rattlekit.json, or build your frontend first",
+            frontend.display()
+        ))
+    }
+}
+
+/// What `doctor` found for `rattlekit.json`: an absent config is only a
+/// note (doctor checks the machine), but one that exists and does not load
+/// is a problem.
+enum ConfigState {
+    Absent,
+    Loaded(PathBuf, Box<Config>),
+    Invalid(String),
+}
+
+fn config_state(start: &Path) -> ConfigState {
+    match find_config(start) {
+        None => ConfigState::Absent,
+        Some(path) => match Config::from_path(&path) {
+            Ok(config) => ConfigState::Loaded(path, Box::new(config)),
+            Err(error) => ConfigState::Invalid(error.to_string()),
+        },
+    }
 }
 
 /// Print the environment report.
@@ -150,32 +221,22 @@ pub fn run() -> Result<(), String> {
         }
     }
 
-    match find_config(&std::env::current_dir().map_err(|e| e.to_string())?) {
-        Some(path) => {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    match config_state(&cwd) {
+        ConfigState::Absent => println!("note: config: none (run `rattlekit init`)"),
+        ConfigState::Invalid(error) => {
+            println!("✘ config: {error}");
+            problems += 1;
+        }
+        ConfigState::Loaded(path, config) => {
             println!("config: {}", path.display());
-            match Config::from_path(&path) {
-                Ok(config) => match frontend_dir(&path, &config) {
-                    Some(frontend) if frontend.is_dir() => {
-                        println!("✔ frontendDist: {}", frontend.display());
-                    }
-                    Some(frontend) => {
-                        println!("✘ frontendDist: {} not found", frontend.display());
-                        problems += 1;
-                    }
-                    None => {
-                        println!("✘ frontendDist: not set in rattlekit.json");
-                        problems += 1;
-                    }
-                },
+            match require_frontend(&path, &config) {
+                Ok(frontend) => println!("✔ frontendDist: {}", frontend.display()),
                 Err(error) => {
-                    println!("✘ config: {error}");
+                    println!("✘ {error}");
                     problems += 1;
                 }
             }
-        }
-        None => {
-            println!("✘ config: none (run `rattlekit init`)");
-            problems += 1;
         }
     }
 
@@ -205,6 +266,30 @@ mod tests {
         assert_eq!(find_config(&nested), Some(config.clone()));
         assert_eq!(find_config(&root), Some(config.clone()));
         assert_eq!(find_config(&root.join("a")), Some(config));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn config_problem_only_when_it_exists_and_fails() {
+        let root = std::env::temp_dir().join(format!("rattlekit-doctor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        // No config: a note, not a problem.
+        assert!(matches!(config_state(&root), ConfigState::Absent));
+
+        // Config that exists but cannot be parsed: a problem.
+        std::fs::write(root.join(CONFIG_FILE), "{not json").unwrap();
+        assert!(matches!(config_state(&root), ConfigState::Invalid(_)));
+
+        // Config that parses and validates: fine.
+        std::fs::write(
+            root.join(CONFIG_FILE),
+            r#"{"identifier": "com.example.app"}"#,
+        )
+        .unwrap();
+        assert!(matches!(config_state(&root), ConfigState::Loaded(..)));
 
         std::fs::remove_dir_all(&root).unwrap();
     }

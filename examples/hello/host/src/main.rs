@@ -1,21 +1,20 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rattlekit::ipc::{Invoke, InvokeResponse};
 use rattlekit::Manager;
 
-/// App state, registered with `Builder::manage` and read inside `greet`.
+/// App state, registered with `Builder::manage` and injected into `greet`.
 struct Greeting {
     prefix: &'static str,
 }
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
-fn greet(invoke: Invoke, state: &Manager) -> InvokeResponse {
-    let name = invoke
-        .payload()
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("world");
+// `state` is injected, not read from the payload: only `name` is payload, so
+// the UI's `{ name }` object is the payload (one argument would be the bare
+// value, hence the explicit shape).
+#[rattlekit::command(payload = "object")]
+fn greet(state: &Manager, name: Option<String>) -> Result<serde_json::Value, String> {
+    let name = name.as_deref().unwrap_or("world");
     let greeting = state.state::<Greeting>();
     // One command, one event: every greet pushes one tick to the page.
     let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -24,11 +23,8 @@ fn greet(invoke: Invoke, state: &Manager) -> InvokeResponse {
 }
 
 fn main() -> rattlekit::Result<()> {
-    // One store, cloned into the handler so `greet` reads what `manage` inserted.
-    let state = Manager::new();
-    state.add_state(Greeting { prefix: "Hello" });
     rattlekit::Builder::new()
-        .manager(state.clone())
-        .invoke_handler(move |invoke: Invoke| greet(invoke, &state))
+        .manage(Greeting { prefix: "Hello" })
+        .invoke_handler(rattlekit::generate_handler![greet])
         .run(rattlekit::generate_context!())
 }

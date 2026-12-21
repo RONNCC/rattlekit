@@ -5,7 +5,7 @@ use std::process::Command;
 
 use rattlekit_config::Config;
 
-use crate::info::{frontend_dir, load_config, require_tool, spawn_hook};
+use crate::info::{load_config, require_frontend, require_tool, spawn_hook, stop_hook};
 
 const RUST_INSTALL: &str = "https://rustup.rs";
 const RATTLE_INSTALL: &str =
@@ -116,9 +116,8 @@ pub fn run(dev_url: Option<String>) -> Result<(), Error> {
     // stop it once the app exits, on error paths too.
     let hook = spawn_hook(&config.build.before_dev_command, "beforeDevCommand")?;
     let result = run_app(&config_path, &config, dev_url);
-    if let Some(mut hook) = hook {
-        let _ = hook.kill();
-        let _ = hook.wait();
+    if let Some(hook) = hook {
+        stop_hook(hook);
     }
     result
 }
@@ -133,16 +132,7 @@ fn run_app(config_path: &Path, config: &Config, dev_url: Option<String>) -> Resu
         .filter(|url| !url.is_empty())
         .or_else(|| config.build.dev_url.clone().filter(|url| !url.is_empty()));
     if url.is_none() {
-        let frontend = frontend_dir(config_path, config).ok_or_else(|| {
-            "`build.frontendDist` is not set in rattlekit.json\n  set it to your frontend directory, or pass --dev-url".to_string()
-        })?;
-        if !frontend.is_dir() {
-            return Err(format!(
-                "frontend assets not found at `{}`\n  set `build.frontendDist` in rattlekit.json, or build your frontend first",
-                frontend.display()
-            )
-            .into());
-        }
+        require_frontend(config_path, config)?;
     }
 
     let mut cmd = Command::new("cargo");
@@ -150,12 +140,72 @@ fn run_app(config_path: &Path, config: &Config, dev_url: Option<String>) -> Resu
         .current_dir(&host)
         .env("RATTLEKIT_CONFIG", config_path);
     if let Some(url) = &url {
+        // The window would show a blank page while the dev server starts.
+        // Wait for it, bounded, so a dead server fails loudly instead.
+        let address = http_address(url).ok_or_else(|| {
+            format!(
+                "`{url}` is not an http:// dev url\n  the dev server must be reachable over http"
+            )
+        })?;
+        await_http(&address, DEV_URL_TIMEOUT).map_err(|tried| {
+            format!(
+                "dev server at `{url}` did not accept connections within {}s (tried {} time(s))\n  is `build.beforeDevCommand` running, or the server started?",
+                DEV_URL_TIMEOUT.as_secs(),
+                tried
+            )
+        })?;
         cmd.env("RATTLEKIT_DEV_URL", url);
     }
     let status = cmd
         .status()
         .map_err(|e| format!("failed to run `cargo run` in `{}`: {e}", host.display()))?;
     exit_like(status, "cargo run")
+}
+
+/// How long to wait for the dev server before giving up.
+const DEV_URL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Host and port of an `http://` dev url; other schemes (or none) are `None`.
+fn http_address(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    Some(
+        authority
+            .rsplit('@')
+            .next()
+            .unwrap_or(authority)
+            .to_string(),
+    )
+}
+
+/// Poll `address` until it accepts a connection, or `timeout` passes.
+/// Returns the number of attempts on failure.
+fn await_http(address: &str, timeout: std::time::Duration) -> Result<(), usize> {
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let deadline = std::time::Instant::now() + timeout;
+    let mut tried = 0;
+    loop {
+        tried += 1;
+        // A dev server may bind only one of a host's addresses, so any
+        // address answering counts.
+        let connected = ToSocketAddrs::to_socket_addrs(address)
+            .map(|addrs| {
+                addrs.into_iter().any(|addr| {
+                    TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)).is_ok()
+                })
+            })
+            .unwrap_or(false);
+        if connected {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(tried);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Propagate a child's exit code; a signal death maps to 128+signal on unix.
@@ -197,6 +247,74 @@ mod tests {
         assert_eq!(backend_plan(false, "macos"), Backend::None);
         assert_eq!(backend_plan(true, "linux"), Backend::Build);
         assert_eq!(backend_plan(true, "macos"), Backend::Unsupported);
+    }
+
+    #[test]
+    fn http_address_keeps_host_and_port_only() {
+        assert_eq!(
+            http_address("http://localhost:5173"),
+            Some("localhost:5173".into())
+        );
+        assert_eq!(
+            http_address("http://127.0.0.1:1420/app?x=1"),
+            Some("127.0.0.1:1420".into())
+        );
+        assert_eq!(
+            http_address("https://example.com"),
+            Some("example.com".into())
+        );
+        assert_eq!(http_address("file:///tmp/ui"), None);
+        assert_eq!(http_address("localhost:5173"), None);
+    }
+
+    #[test]
+    fn await_http_gives_up_on_a_closed_port() {
+        // Bind and drop, so the port is (almost certainly) closed.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        drop(listener);
+
+        let timeout = std::time::Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        assert!(await_http(&address, timeout).is_err());
+        assert!(started.elapsed() >= timeout);
+    }
+
+    #[test]
+    fn await_http_returns_once_the_port_accepts() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        assert_eq!(
+            await_http(&address, std::time::Duration::from_secs(5)),
+            Ok(())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_hook_kills_the_group_not_only_the_shell() {
+        use std::os::unix::process::CommandExt;
+
+        // `sh -c "sleep 30"` execs sleep, hiding the bug: a grandchild in the
+        // same group stays even if the shell is gone, so keep one.
+        let hook = Command::new("sh")
+            .args(["-c", "sleep 30 & wait"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = hook.id().to_string();
+
+        stop_hook(hook);
+
+        // Nothing in the group survives: `kill -0` on the group fails.
+        let probe = Command::new("kill")
+            .args(["-0", "--", &format!("-{group}")])
+            .output()
+            .unwrap();
+        assert!(
+            !probe.status.success(),
+            "process group {group} still has members"
+        );
     }
 
     #[cfg(unix)]

@@ -98,7 +98,7 @@ fn ipc_roundtrip_through_app() {
     assert_eq!(handle_raw(app.invoke_handler(), "{not json"), None);
     assert_eq!(
         handle_raw(app.invoke_handler(), r#"{"id":1,"command":"echo"}"#).unwrap(),
-        r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"error\":\"invalid message\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(1, false, JSON.parse("{\"code\":\"invalid_request\",\"error\":\"invalid message\"}"))"#
     );
 
     // Oversized messages are rejected the same way.
@@ -108,7 +108,7 @@ fn ipc_roundtrip_through_app() {
     );
     assert_eq!(
         handle_raw(app.invoke_handler(), &oversized).unwrap(),
-        r#"window.__RATTLEKIT__.resolve(10, false, JSON.parse("{\"error\":\"message too large\"}"))"#
+        r#"window.__RATTLEKIT__.resolve(10, false, JSON.parse("{\"code\":\"message_too_large\",\"error\":\"message too large\"}"))"#
     );
     std::fs::remove_dir_all(&caps).unwrap();
 }

@@ -3,13 +3,13 @@
 //! The assistant is a canned local responder, not a model.
 
 use std::{
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rattlekit::ipc::{Invoke, InvokeError, InvokeResponse};
-use serde_json::{json, Value};
+use rattlekit::serde_json::{json, Value};
+use rattlekit::Manager;
 
 struct Message {
     role: &'static str,
@@ -42,10 +42,11 @@ struct Chat {
     conversations: Vec<Conversation>,
 }
 
-static CHAT: OnceLock<Mutex<Chat>> = OnceLock::new();
+/// The conversations, managed by the app and injected into every command.
+struct ChatState(Mutex<Chat>);
 
-fn chat() -> &'static Mutex<Chat> {
-    CHAT.get_or_init(|| {
+impl ChatState {
+    fn new() -> Self {
         let mut welcome = Conversation::new(1, "Welcome");
         welcome.messages.push(Message {
             role: "assistant",
@@ -54,24 +55,17 @@ fn chat() -> &'static Mutex<Chat> {
                    command, like chat_send or emit, and I will describe it."
                 .into(),
         });
-        Mutex::new(Chat { next_id: 2, conversations: vec![welcome] })
-    })
+        Self(Mutex::new(Chat { next_id: 2, conversations: vec![welcome] }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Chat> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
-fn locked() -> std::sync::MutexGuard<'static, Chat> {
-    chat().lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn field<'a>(invoke: &'a Invoke, key: &str) -> Option<&'a str> {
-    invoke.payload().get(key).and_then(Value::as_str)
-}
-
-fn conversation_id(invoke: &Invoke) -> Result<u64, InvokeError> {
-    invoke
-        .payload()
-        .get("id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| InvokeError::InvalidPayload("missing id".into()))
+/// The managed state, for commands and the streaming thread.
+fn chat_state(manager: &Manager) -> std::sync::Arc<ChatState> {
+    manager.state::<ChatState>()
 }
 
 /// The canned reply: deterministic, keyed on the user's text.
@@ -135,18 +129,20 @@ fn title_for(text: &str) -> String {
     title
 }
 
-#[rattlekit::command(raw)]
-fn chat_new(_invoke: Invoke) -> InvokeResponse {
-    let mut chat = locked();
+#[rattlekit::command]
+fn chat_new(state: &Manager) -> Result<Value, String> {
+    let shared = chat_state(state);
+    let mut chat = shared.lock();
     let id = chat.next_id;
     chat.next_id += 1;
     chat.conversations.push(Conversation::new(id, "New chat"));
     Ok(json!({ "id": id }))
 }
 
-#[rattlekit::command(raw)]
-fn chat_list(_invoke: Invoke) -> InvokeResponse {
-    let chat = locked();
+#[rattlekit::command]
+fn chat_list(state: &Manager) -> Result<Value, String> {
+    let shared = chat_state(state);
+    let chat = shared.lock();
     // Most recent first, like every chat sidebar.
     let mut sorted: Vec<&Conversation> = chat.conversations.iter().collect();
     sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
@@ -154,15 +150,15 @@ fn chat_list(_invoke: Invoke) -> InvokeResponse {
     Ok(json!(list))
 }
 
-#[rattlekit::command(raw)]
-fn chat_history(invoke: Invoke) -> InvokeResponse {
-    let id = conversation_id(&invoke)?;
-    let chat = locked();
+#[rattlekit::command]
+fn chat_history(state: &Manager, id: u64) -> Result<Value, String> {
+    let shared = chat_state(state);
+    let chat = shared.lock();
     let conversation = chat
         .conversations
         .iter()
         .find(|c| c.id == id)
-        .ok_or_else(|| InvokeError::InvalidPayload(format!("no conversation {id}")))?;
+        .ok_or_else(|| format!("no conversation {id}"))?;
     let messages: Vec<Value> = conversation
         .messages
         .iter()
@@ -171,21 +167,21 @@ fn chat_history(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "id": id, "title": conversation.title, "messages": messages }))
 }
 
-#[rattlekit::command(raw)]
-fn chat_send(invoke: Invoke) -> InvokeResponse {
-    let id = conversation_id(&invoke)?;
-    let text = field(&invoke, "text").unwrap_or("").trim().to_string();
+#[rattlekit::command]
+fn chat_send(state: &Manager, id: u64, text: String) -> Result<Value, String> {
+    let text = text.trim().to_string();
     if text.is_empty() {
-        return Err(InvokeError::InvalidPayload("empty message".into()));
+        return Err("empty message".into());
     }
     let reply = reply_for(&text);
+    let shared = chat_state(state);
     {
-        let mut chat = locked();
+        let mut chat = shared.lock();
         let conversation = chat
             .conversations
             .iter_mut()
             .find(|c| c.id == id)
-            .ok_or_else(|| InvokeError::InvalidPayload(format!("no conversation {id}")))?;
+            .ok_or_else(|| format!("no conversation {id}"))?;
         if conversation.title == "New chat" {
             conversation.title = title_for(&text);
         }
@@ -201,7 +197,7 @@ fn chat_send(invoke: Invoke) -> InvokeResponse {
                 return;
             }
         }
-        let mut chat = locked();
+        let mut chat = shared.lock();
         if let Some(conversation) = chat.conversations.iter_mut().find(|c| c.id == id) {
             conversation.messages.push(Message { role: "assistant", text: reply });
             conversation.updated_at = now();
@@ -212,18 +208,18 @@ fn chat_send(invoke: Invoke) -> InvokeResponse {
     Ok(json!({ "ack": true, "id": id }))
 }
 
-#[rattlekit::command(raw)]
-fn chat_delete(invoke: Invoke) -> InvokeResponse {
-    let id = conversation_id(&invoke)?;
-    let mut chat = locked();
+#[rattlekit::command]
+fn chat_delete(state: &Manager, id: u64) -> Result<Value, String> {
+    let shared = chat_state(state);
+    let mut chat = shared.lock();
     let before = chat.conversations.len();
     chat.conversations.retain(|c| c.id != id);
     Ok(json!({ "deleted": before != chat.conversations.len() }))
 }
 
 fn main() -> rattlekit::Result<()> {
-    chat();
     rattlekit::Builder::new()
+        .manage(ChatState::new())
         .invoke_handler(rattlekit::generate_handler![
             chat_new,
             chat_list,

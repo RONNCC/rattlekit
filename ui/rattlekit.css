@@ -7,7 +7,7 @@
  * override the tokens in :root, then style its own classes.
  *
  * This file ships inside the crate (crates/rattlekit/ui) and is copied here
- * by `cargo xtask sync-ui` (scripts/sync-ui.sh) so the repo root has it too.
+ * by `scripts/sync-ui.sh` so the repo root and the site have it too.
  */
 
 :root {
