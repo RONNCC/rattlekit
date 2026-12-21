@@ -435,11 +435,23 @@ impl WryRuntime {
 }
 
 impl Runtime for WryRuntime {
-    fn new() -> Self {
+    fn new() -> Result<Self, RuntimeError> {
         // tao requires the event loop on the main thread; record it so
         // off-thread callers post instead of queueing.
         let _ = MAIN_THREAD.set(std::thread::current().id());
-        let event_loop = EventLoopBuilder::<RuntimeEvent>::with_user_event().build();
+        // tao's `build` returns the loop or panics (e.g. off the main thread
+        // on macOS), so the panic is caught here and reported as an error.
+        let event_loop = std::panic::catch_unwind(|| {
+            EventLoopBuilder::<RuntimeEvent>::with_user_event().build()
+        })
+        .map_err(|panic| {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "event loop creation panicked".into());
+            RuntimeError::EventLoop(message)
+        })?;
         let shared = Arc::new(Shared {
             proxy: event_loop.create_proxy(),
             next_window: AtomicU32::new(0),
@@ -450,7 +462,7 @@ impl Runtime for WryRuntime {
             shared: shared.clone(),
         });
         let handle = RuntimeHandle::new(backend.clone());
-        Self {
+        Ok(Self {
             event_loop,
             shared,
             backend,
@@ -458,7 +470,7 @@ impl Runtime for WryRuntime {
             webviews: None,
             windows: None,
             exit: None,
-        }
+        })
     }
 
     fn handle(&self) -> RuntimeHandle {

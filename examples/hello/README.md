@@ -19,6 +19,8 @@ RATTLEKIT_CONFIG=../rattlekit.json cargo run
 ```
 
 A window opens. Clicking **greet** calls `invoke("greet", { name: "world" })`.
+Each greet also emits one `tick` event (`emit_to_frontend`), which the page
+appends under the button.
 
 `greet` is a Rust command in `host/src/main.rs`: it replies
 `{"message":"Hello, world!"}`, reading the greeting prefix from state

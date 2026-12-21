@@ -8,7 +8,7 @@ the chain fails the script with the stage name.
 build-chain/
 ├── rattlekit.json               app config (window "main", ui/, capabilities)
 ├── capabilities/default.json  file capability, parsed by the CLI path
-├── ui/index.html              frontend, embedded into the host binary
+├── ui/                       frontend (index.html + main.js), embedded into the host binary
 ├── host/                      Rust binary that opens the window
 │   ├── build.rs               rattlekit_build::build()
 │   └── src/main.rs            generate_context! + generate_handler![ping]
@@ -37,7 +37,7 @@ webview is created on the main thread). Expect one `PASS` line per stage and
    the build.
 3. **assets**: the UI marker `build-chain-marker-7f3a` from `ui/index.html` is
    found in the host binary, proving `frontendDist` files were compiled in.
-4. **smoke**: the host runs under `timeout 15`. Exit 124 (timeout stopped it)
+4. **smoke**: the host runs under `run_limited` for 15 s (`RATTLEKIT_SMOKE_SECONDS`). Exit 124 (the limit stopped it)
    passes; any other exit means it crashed.
 5. **cli-run**: `rattlekit doctor` runs and exits 0 or 1 (1 when the `rattle`
    toolchain is missing), never a panic.

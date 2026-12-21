@@ -11,17 +11,6 @@
     <p id="marker">build-chain-marker-7f3a</p>
     <button id="ping">ping</button>
     <p id="output"></p>
-    <script>
-      document.getElementById("ping").addEventListener("click", () => {
-        window.rattlekit
-          .invoke("ping", { at: Date.now() })
-          .then((reply) => {
-            document.getElementById("output").textContent = JSON.stringify(reply);
-          })
-          .catch((err) => {
-            document.getElementById("output").textContent = `error: ${err}`;
-          });
-      });
-    </script>
+    <script src="main.js"></script>
   </body>
 </html>

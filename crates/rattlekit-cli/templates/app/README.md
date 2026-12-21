@@ -14,6 +14,11 @@ A desktop app built with [RattleKit](https://github.com/RONNCC/rattlekit) and
 └── host/               Rust binary that opens the window and runs the commands
 ```
 
+`rattlekit dev` and `rattlekit build` compile `backend/`, but the backend
+library is **not linked into the host** in 0.0.1: the C ABI is experimental and
+not wired in yet, so backend commands do not run. The host's own commands are
+what the UI calls.
+
 ## Develop
 
 ```sh

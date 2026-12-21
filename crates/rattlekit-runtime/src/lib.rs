@@ -355,7 +355,10 @@ impl fmt::Debug for RuntimeHandle {
 /// The entry point of a runtime: owns the event loop and runs the app.
 pub trait Runtime: Sized {
     /// Creates the runtime, normally without starting its event loop.
-    fn new() -> Self;
+    ///
+    /// Returns [`RuntimeError::EventLoop`] when the platform event loop
+    /// cannot be created on this thread.
+    fn new() -> Result<Self, RuntimeError>;
     /// Returns a handle to the runtime.
     fn handle(&self) -> RuntimeHandle;
     /// Runs the event loop, calling `callback` once the runtime is ready.

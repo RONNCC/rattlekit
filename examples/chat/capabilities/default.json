@@ -7,7 +7,6 @@
     "allow-chat-list",
     "allow-chat-history",
     "allow-chat-send",
-    "allow-chat-delete",
-    "core:default"
+    "allow-chat-delete"
   ]
 }

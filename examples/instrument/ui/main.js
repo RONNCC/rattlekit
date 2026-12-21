@@ -144,3 +144,10 @@ $("greet-form").addEventListener("submit", async (event) => {
 });
 
 init();
+
+$("list-dir").addEventListener("click", async () => {
+  const dir = await call("read_dir", { path: "." });
+  const out = $("dir");
+  out.classList.toggle("error", Boolean(dir.error));
+  out.textContent = dir.error ? dir.error : `${dir.path}: ${dir.entries.join(", ")}`;
+});

@@ -1,8 +1,14 @@
 //! Application lifecycle and handle.
+//!
+//! Without the `wry` feature the crate builds for headless use (the backend
+//! ABI, config, ACL, IPC types): the window and webview helpers are kept
+//! compiled so they stay type-checked, but nothing calls them.
+#![cfg_attr(not(feature = "wry"), allow(dead_code))]
 
 use std::collections::HashMap;
+use std::sync::Arc;
 #[cfg(feature = "wry")]
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use rattlekit_config::config::Config;
 
@@ -13,7 +19,9 @@ use rattlekit_runtime::{
 };
 
 use crate::acl::Acl;
-use crate::assets::{self, AssetResolver};
+#[cfg(feature = "wry")]
+use crate::assets;
+use crate::assets::AssetResolver;
 #[cfg(feature = "wry")]
 use crate::builder::{ExitHook, SetupHook};
 use crate::error::Error;
@@ -226,7 +234,7 @@ impl App {
         // window's URL) cannot forge a message. Kept next to the webview map.
         let page_tokens: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
 
-        let runtime = WryRuntime::new()
+        let runtime = WryRuntime::new()?
             .track_webviews(Arc::clone(&webviews))
             .track_windows(Arc::clone(&window_ids));
         let window_handle = runtime.handle();

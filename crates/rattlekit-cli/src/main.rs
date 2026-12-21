@@ -19,13 +19,13 @@ fn main() {
             name,
             force,
             ci,
-        } => init::run(path, name, force, ci),
+        } => init::run(path, name, force, ci).map_err(dev::Error::from),
         Command::Dev { dev_url } => dev::run(dev_url),
         Command::Build => build::run(),
-        Command::Doctor => info::run(),
+        Command::Doctor => info::run().map_err(dev::Error::from),
     };
-    if let Err(message) = result {
-        eprintln!("error: {message}");
-        std::process::exit(1);
+    if let Err(error) = result {
+        eprintln!("error: {}", error.message);
+        std::process::exit(error.code);
     }
 }

@@ -197,11 +197,14 @@ pub(crate) fn js_str(text: &str) -> String {
 /// settle a promise.
 fn raw_id(raw: &str) -> Option<u32> {
     let (start, end) = top_level_value(raw, "id")?;
-    raw[start..end].parse().ok()
+    // The scanner keeps the surrounding whitespace (`{"id": 7}`), which
+    // `parse` rejects while serde accepts it: trim so both agree.
+    raw[start..end].trim().parse().ok()
 }
 
 /// The `token` of a raw message, decoded, without building the payload.
 /// `None` if it is missing or not a string.
+#[cfg_attr(not(feature = "wry"), allow(dead_code))]
 pub(crate) fn raw_token(raw: &str) -> Option<String> {
     let (start, end) = top_level_value(raw, "token")?;
     let value = &raw[start..end];
@@ -1319,6 +1322,8 @@ mod tests {
         assert_eq!(raw_id(r#"{"payload":{"id":1},"id":2}"#), Some(2));
         assert_eq!(raw_id(r#"{"id":7}"#), Some(7));
         assert_eq!(raw_id(r#"{"id": 7"#), None);
+        // Whitespace around the value is what serde accepts too.
+        assert_eq!(raw_id(r#"{"id": 7, "command":"x"}"#), Some(7));
         // An id inside a string is not a member.
         assert_eq!(raw_id(r#"{"a":"\"id\":9","id":3}"#), Some(3));
         // Arrays and escaped strings before it are skipped correctly.

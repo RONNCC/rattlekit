@@ -61,6 +61,25 @@
   "required": ["identifier"],
   "additionalProperties": false,
   "definitions": {
+    "capability": {
+      "description": "An inline capability, the same shape as a capability file.",
+      "type": "object",
+      "properties": {
+        "identifier": { "type": "string" },
+        "description": { "type": "string" },
+        "windows": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        },
+        "permissions": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": ["identifier", "windows"],
+      "additionalProperties": false
+    },
     "window": {
       "type": "object",
       "properties": {
@@ -108,9 +127,14 @@
           "type": ["string", "null"]
         },
         "capabilities": {
-          "description": "Capability file references. A bare name or a path resolves under capabilities/ next to rattlekit.json. Empty means no capability is loaded, so every command is denied.",
+          "description": "Capabilities: a file reference (a bare name or a path resolves under capabilities/ next to rattlekit.json) or an inline capability object. Empty means no capability is loaded, so every command is denied.",
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              { "$ref": "#/definitions/capability" }
+            ]
+          }
         }
       },
       "additionalProperties": false

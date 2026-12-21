@@ -30,7 +30,10 @@ struct Store {
     notes: Vec<Note>,
 }
 
-static STORE: Mutex<Store> = Mutex::new(Store { next_id: 1, notes: Vec::new() });
+static STORE: Mutex<Store> = Mutex::new(Store {
+    next_id: 1,
+    notes: Vec::new(),
+});
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -42,7 +45,9 @@ fn now_ms() -> u64 {
 /// The data file lives in the working directory: the `dirs` crate is not a
 /// dependency here, so there is no per-user data directory to fall back to.
 fn data_file() -> PathBuf {
-    std::env::current_dir().unwrap_or_default().join("notes.json")
+    std::env::current_dir()
+        .unwrap_or_default()
+        .join("notes.json")
 }
 
 fn parse_note(v: &Value) -> Option<Note> {
@@ -55,15 +60,21 @@ fn parse_note(v: &Value) -> Option<Note> {
     })
 }
 
-fn parse_store(v: &Value) -> Store {
-    let notes: Vec<Note> = v
+fn parse_store(v: &Value) -> (Store, usize) {
+    let entries = v
         .get("notes")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(parse_note).collect())
+        .map(Vec::as_slice)
         .unwrap_or_default();
+    let notes: Vec<Note> = entries.iter().filter_map(parse_note).collect();
+    let skipped = entries.len() - notes.len();
     let max = notes.iter().map(|n: &Note| n.id).max().unwrap_or(0);
-    let next_id = v.get("next_id").and_then(Value::as_u64).unwrap_or(max + 1).max(max + 1);
-    Store { next_id, notes }
+    let next_id = v
+        .get("next_id")
+        .and_then(Value::as_u64)
+        .unwrap_or(max + 1)
+        .max(max + 1);
+    (Store { next_id, notes }, skipped)
 }
 
 fn write_file(store: &Store) -> Result<(), InvokeError> {
@@ -93,7 +104,9 @@ fn write_file(store: &Store) -> Result<(), InvokeError> {
 /// reported; it is never overwritten. Runs once at startup.
 fn load() -> Result<(), String> {
     let path = data_file();
-    let mut guard = STORE.lock().map_err(|_| "notes store is poisoned".to_string())?;
+    let mut guard = STORE
+        .lock()
+        .map_err(|_| "notes store is poisoned".to_string())?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -107,13 +120,25 @@ fn load() -> Result<(), String> {
         .filter(|v| v.get("notes").and_then(Value::as_array).is_some());
     match parsed {
         Some(v) => {
-            *guard = parse_store(&v);
+            let (store, skipped) = parse_store(&v);
+            if skipped > 0 {
+                eprintln!(
+                    "notes: skipped {skipped} unreadable entries in {}",
+                    path.display()
+                );
+            }
+            *guard = store;
             Ok(())
         }
         None => {
             let backup = path.with_extension("json.bak");
-            fs::rename(&path, &backup)
-                .map_err(|e| format!("cannot move {} to {}: {e}", path.display(), backup.display()))?;
+            fs::rename(&path, &backup).map_err(|e| {
+                format!(
+                    "cannot move {} to {}: {e}",
+                    path.display(),
+                    backup.display()
+                )
+            })?;
             Err(format!(
                 "{} is not valid notes data; moved it to {}",
                 path.display(),
@@ -187,7 +212,12 @@ fn listing(notes: &[Note], query: &str) -> Vec<Value> {
 }
 
 fn field(invoke: &Invoke, key: &str) -> String {
-    invoke.payload().get(key).and_then(Value::as_str).unwrap_or("").to_string()
+    invoke
+        .payload()
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn id_of(invoke: &Invoke) -> Result<u64, InvokeError> {
@@ -303,4 +333,25 @@ fn main() -> rattlekit::Result<()> {
             notes_search
         ])
         .run(rattlekit::generate_context!())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_store_counts_unreadable_entries() {
+        let v = json!({
+            "next_id": 3,
+            "notes": [
+                { "id": 1, "title": "a", "body": "b", "created": 1, "updated": 2 },
+                { "id": "not a number" },
+                { "title": "no id" }
+            ]
+        });
+        let (store, skipped) = parse_store(&v);
+        assert_eq!(store.notes.len(), 1);
+        assert_eq!(skipped, 2);
+        assert_eq!(store.next_id, 3);
+    }
 }

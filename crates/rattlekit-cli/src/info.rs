@@ -1,7 +1,7 @@
 //! Environment information command.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use rattlekit_config::Config;
 
@@ -52,14 +52,27 @@ pub fn require_tool(what: &str, exe: &str, needed: &str, install: &str) -> Resul
     ))
 }
 
+/// A `Command` that runs `script` through the platform shell.
+fn shell(script: &str) -> Command {
+    let mut cmd = if cfg!(windows) {
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C");
+        cmd
+    } else {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c");
+        cmd
+    };
+    cmd.arg(script);
+    cmd
+}
+
 /// Run a configured hook command through the shell, if non-empty.
 pub fn run_hook(command: &str, label: &str) -> Result<(), String> {
     if command.trim().is_empty() {
         return Ok(());
     }
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(command)
+    let status = shell(command)
         .status()
         .map_err(|e| format!("{label} failed to start `{command}`: {e}"))?;
     if status.success() {
@@ -69,6 +82,30 @@ pub fn run_hook(command: &str, label: &str) -> Result<(), String> {
             "{label} failed: `{command}` exited with {}",
             status.code().map_or("a signal".into(), |c| c.to_string())
         ))
+    }
+}
+
+/// Start a configured hook command in the background, if non-empty.
+/// The caller owns the child and must stop it.
+pub fn spawn_hook(command: &str, label: &str) -> Result<Option<Child>, String> {
+    if command.trim().is_empty() {
+        return Ok(None);
+    }
+    shell(command)
+        .spawn()
+        .map(Some)
+        .map_err(|e| format!("{label} failed to start `{command}`: {e}"))
+}
+
+/// One-line verdict for `rattlekit doctor`.
+fn summary(problems: usize, optional_missing: usize) -> String {
+    if problems > 0 {
+        return format!("{problems} problem(s) found");
+    }
+    match optional_missing {
+        0 => "your system is ready for RattleKit development".to_string(),
+        1 => "your system is ready, with 1 optional tool missing".to_string(),
+        n => format!("your system is ready, with {n} optional tools missing"),
     }
 }
 
@@ -97,6 +134,7 @@ pub fn run() -> Result<(), String> {
         ("bazel", "--version"),
     ];
     let mut problems = 0;
+    let mut optional_missing = 0;
     for (tool, flag) in tools {
         match tool_version(tool, flag) {
             Some(version) => println!("✔ {tool} {version}"),
@@ -105,6 +143,8 @@ pub fn run() -> Result<(), String> {
                 // `rattle` and `bazel` are optional; the Rust tools are not.
                 if tool == "cargo" || tool == "rustc" {
                     problems += 1;
+                } else {
+                    optional_missing += 1;
                 }
             }
         }
@@ -137,10 +177,10 @@ pub fn run() -> Result<(), String> {
     }
 
     if problems == 0 {
-        println!("your system is ready for RattleKit development");
+        println!("{}", summary(problems, optional_missing));
         Ok(())
     } else {
-        Err(format!("{problems} problem(s) found"))
+        Err(summary(problems, optional_missing))
     }
 }
 
@@ -164,5 +204,23 @@ mod tests {
         assert_eq!(find_config(&root.join("a")), Some(config));
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn summary_names_missing_optional_tools() {
+        assert_eq!(
+            summary(0, 0),
+            "your system is ready for RattleKit development"
+        );
+        assert_eq!(
+            summary(0, 1),
+            "your system is ready, with 1 optional tool missing"
+        );
+        assert_eq!(
+            summary(0, 2),
+            "your system is ready, with 2 optional tools missing"
+        );
+        // Real problems win over optional gaps.
+        assert_eq!(summary(3, 2), "3 problem(s) found");
     }
 }

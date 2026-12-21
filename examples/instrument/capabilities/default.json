@@ -8,6 +8,6 @@
     "allow-greet",
     "allow-system_info",
     "allow-uptime",
-    "core:default"
+    "allow-read_dir"
   ]
 }
