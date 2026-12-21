@@ -15,6 +15,10 @@ use percent_encoding::percent_decode_str;
 /// The JavaScript bridge injected into every webview.
 pub const BRIDGE_JS: &str = include_str!("../../../assets/bridge.js");
 
+/// The shared UI kit (tokens, baseline element styles) an app can copy or
+/// serve as its stylesheet. Mirrored at the repo root as `ui/rattlekit.css`.
+pub const UI_CSS: &str = include_str!("../ui/rattlekit.css");
+
 /// Directives a custom `csp` can never drop: they close off vectors the app
 /// itself never needs (`<base>` hijack, form posts, plugin content).
 pub const CSP_BASELINE: &str = "base-uri 'none'; form-action 'none'; object-src 'none'";
@@ -365,6 +369,21 @@ mod tests {
         ("/main.js", b"console.log(2)"),
         ("/style.css", b"body{}"),
     ];
+
+    #[test]
+    fn ui_kit_ships_the_shared_tokens() {
+        for token in [
+            "--rk-space-4",
+            "--rk-radius-md",
+            "--rk-ease",
+            "--rk-ink",
+            "@media (prefers-color-scheme: dark)",
+            "@media (prefers-reduced-motion: reduce)",
+        ] {
+            assert!(UI_CSS.contains(token), "missing {token}");
+        }
+        assert!(UI_CSS.trim_end().ends_with('}'), "truncated kit");
+    }
 
     #[test]
     fn binary_search_finds_every_entry_and_nothing_else() {

@@ -16,6 +16,10 @@ pub const TEMPLATES: &[(&str, &str)] = &[
     ),
     ("ui/main.js", include_str!("../templates/app/ui/main.js")),
     (
+        "ui/rattlekit.css",
+        include_str!("../../rattlekit/ui/rattlekit.css"),
+    ),
+    (
         "backend/src/main.rt",
         include_str!("../templates/app/backend/src/main.rt"),
     ),

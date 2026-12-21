@@ -1,41 +1,30 @@
 # RattleKit
 
-A framework for building desktop apps with [Rattle](https://github.com/anthropics/rattle), in the spirit of Tauri: a Rust host runtime draws the window and webview, and your app's commands run in the host, written in Rust today and in Rattle once the backend ABI is wired.
+Build small desktop apps with Rust, the OS's own webview, and [Rattle](https://github.com/anthropics/rattle).
 
-> Status: **0.0.1 early work**. APIs change without notice.
+RattleKit is a framework in the spirit of Tauri: a Rust host draws the window and webview, your interface is plain HTML, CSS and JS, and your commands run in the host. Today commands are a Rust `CommandHandler`; linking a Rattle backend over the C ABI is Linux-only and experimental.
 
-The Rattle backend ABI is **experimental and not wired into the default IPC path**: today a Rust `CommandHandler` runs your commands, and linking a Rattle backend over the C ABI is Linux-only. See [`docs/ABI.md`](docs/ABI.md).
+> Status: **0.0.1, early work**. APIs change without notice.
+
+**[The site](https://sghose.me/rattlekit/)** · [Getting started](docs/GETTING_STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
 
 ## Why RattleKit
 
-RattleKit never bundles a browser: it renders in the OS webview (WKWebView on macOS, WebKitGTK on Linux), so apps stay small and light.
+It never bundles a browser: it renders in the OS webview (WKWebView on macOS, WebKitGTK on Linux), so apps stay small and light.
 
-Measured on 2026-12-18 (details, commands and caveats in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
+Measured on 2026-12-18 (details and caveats in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
 
-- **2.2 MB** host binary for the Instrument example, versus 6.3 MB for a minimal Tauri 2 app and 289 MB for a minimal Electron app (Tauri and Electron were built in Linux arm64 containers; RattleKit ran natively on macOS).
-- **Memory: parity with Tauri, not a win.** On one OS (Linux arm64 container, whole process tree) RattleKit is ~490 MB against Tauri's ~442 MB, since both pay for WebKit's content process. The macOS-only numbers (~71 MB host vs Tauri's ~150 MB) compare different webviews and OSes, so they are not a fair gap. The case is size and the build, not memory.
-- **11 s** clean release build of the host; Tauri 2's minimal app took 35 s, Electron's install-plus-package took 44 s.
-- **156 ms** to first frame for Instrument, measured in the page (99 ms to the window on Linux, by `xdotool`). Tauri's 82 ms is window time under Xvfb: a different event, so startup is comparable across all three, not a RattleKit win.
+- **2.2 MB** host binary for the Instrument example, versus 6.3 MB for a minimal Tauri 2 app and 289 MB for a minimal Electron app.
+- **11 s** clean release build of the host; Tauri 2's minimal app took 35 s, Electron's install-plus-package 44 s.
+- **Memory is parity with Tauri, not a win** (~490 MB vs ~442 MB on Linux, whole process tree): both pay for WebKit's content process. The case is size and the build.
 
-## How it fits together
+What that buys an app:
 
-```
-your app
-├── ui/            HTML/CSS/JS frontend
-├── backend/       Rattle source (not linked yet: the ABI is experimental)
-├── capabilities/  what the webview may call
-├── rattlekit.json   framework config
-└── host/          Rust binary that registers commands and opens the window
-     │
-     ├── rattlekit          app runtime: builder, IPC, assets, ACL, events
-     ├── rattlekit-runtime  runtime-neutral trait layer (no wry)
-     ├── rattlekit-config   rattlekit.json + capability parsing
-     └── rattlekit-cli      `rattlekit init|dev|build|doctor`
-```
-
-Frontend code calls host commands with `invoke("greet", {...})`. The host replies with JSON, and may push events back to the webview.
-
-Product name: **RattleKit**. Crates and the CLI binary keep the `rattlekit` prefix for now.
+- **Commands never run on the UI thread.** A slow command cannot freeze the window. The pool is plain threads, no async runtime.
+- **Default-deny capabilities.** A command runs only when a capability file allows it for that window label, and the same file scopes commands per window.
+- **Typed shared state.** `Builder::manage(T)` and `Manager::state::<T>()` share any `Send + Sync` value with commands instead of global statics.
+- **Errors reach the frontend intact.** `InvokeError::App { code, message, data }` rejects the invoke promise with a structured object, not a generic string.
+- **One envelope, both directions.** `{id, command, payload}` in, `resolve(id, ok, payload)` out, over a ~90-line vanilla JS bridge.
 
 ## Quick start
 
@@ -48,6 +37,19 @@ rattlekit dev
 
 `rattlekit doctor` checks the tools on your machine.
 
+## How an app is laid out
+
+```
+my-app/
+├── ui/              HTML/CSS/JS frontend (and the shared UI kit)
+├── backend/         Rattle source (not linked yet: the ABI is experimental)
+├── capabilities/    what the webview may call
+├── rattlekit.json   framework config
+└── host/            Rust binary that registers commands and opens the window
+```
+
+`rattlekit init` writes that tree. Frontend code calls host commands with `invoke("greet", { name })`; the host replies with JSON and may push events back.
+
 ## The request path
 
 ```
@@ -56,17 +58,13 @@ webview  --invoke-->  bridge.js  --ipc-->  host (ACL check)  --worker pool-->  y
    +--  resolve(id, ok, payload)  <-- evaluate_script  <--  per-window response routing
 ```
 
-What that buys an app:
+## The UI kit
 
-- **Commands never run on the UI thread.** A slow command cannot freeze the window; the pool is plain threads, no async runtime.
-- **Default-deny capabilities.** A command runs only when a capability file allows it for that window label; deny wins. The same file can scope commands per window.
-- **Typed shared state.** `Builder::manage(T)` and `Manager::state::<T>()` share any `Send + Sync` value with commands instead of global statics.
-- **App errors reach the frontend intact.** `InvokeError::App { code, message, data }` rejects the invoke promise with a structured object, not a generic string.
-- **One envelope, both directions.** `{id, command, payload}` in, `resolve(id, ok, payload)` out; the bridge is ~90 lines of vanilla JS.
+[`ui/rattlekit.css`](ui/rattlekit.css) is the shared baseline for app frontends: type, spacing, radius and motion tokens, light and dark color, an unstyled page that already reads like an app, and reduced-motion support. An app overrides the tokens and layers its own design system on top; each example has its own. It ships inside the crate as `rattlekit::assets::UI_CSS`, and `rattlekit init` copies it into new apps. Edit it at `crates/rattlekit/ui/rattlekit.css` and run `scripts/sync-ui.sh` to copy it to the root and the site.
 
 ## Examples
 
-Real apps built on the 0.0.1 runtime, each with its own design system:
+Real apps on the 0.0.1 runtime, each with its own design system:
 
 | Example | Shows |
 |---|---|
@@ -87,10 +85,10 @@ Real apps built on the 0.0.1 runtime, each with its own design system:
 | OS | Webview | 0.0.1 |
 |----|---------|-------|
 | macOS | WKWebView | supported (Rust host); Rattle backend linking is Linux-only for now |
-| Linux | WebKitGTK 4.1 | build-supported; window startup measured under Xvfb (docs/BENCHMARKS.md) |
+| Linux | WebKitGTK 4.1 | build-supported; window startup measured under Xvfb |
 | Windows | WebView2 | untested |
 
-The webview engine comes from the OS; RattleKit never bundles a browser.
+The webview comes from the OS; RattleKit never bundles a browser.
 
 ## Repository layout
 
@@ -104,6 +102,10 @@ The webview engine comes from the OS; RattleKit never bundles a browser.
 | `crates/rattlekit-build` | build-script helper |
 | `crates/rattlekit-cli` | The `rattlekit` command |
 | `abi/rattlekit.h` | The C ABI between host and Rattle backend |
+| `ui/rattlekit.css` | The shared UI kit |
+| `docs/site` | The site published to GitHub Pages |
+
+Dependency direction is `config -> runtime -> runtime-wry -> rattlekit -> cli`; do not add a reverse edge.
 
 ## License
 

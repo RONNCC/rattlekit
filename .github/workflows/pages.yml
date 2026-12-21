@@ -1,0 +1,38 @@
+name: Pages
+
+# The docs site in docs/site, published to GitHub Pages on every push to the
+# default branch. Requires Pages to be configured with "GitHub Actions" as its
+# source (Settings -> Pages).
+on:
+  push:
+    branches: [master, main]
+    paths: ["docs/site/**", "scripts/sync-ui.sh", "crates/rattlekit/ui/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the kit copy is in sync
+        run: |
+          ./scripts/sync-ui.sh
+          git diff --exit-code docs/site/rattlekit.css ui/rattlekit.css
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/site
+      - id: deployment
+        uses: actions/deploy-pages@v4
