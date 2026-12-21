@@ -10,14 +10,11 @@ A desktop app built with [RattleKit](https://github.com/RONNCC/rattlekit) and
 ├── rattlekit.json        framework config
 ├── capabilities/       what the webview may call
 ├── ui/                 HTML/CSS/JS frontend
-├── backend/            Rattle backend (command handlers, C ABI exports)
 └── host/               Rust binary that opens the window and runs the commands
 ```
 
-`rattlekit dev` and `rattlekit build` compile `backend/`, but the backend
-library is **not linked into the host** in 0.0.1: the C ABI is experimental and
-not wired in yet, so backend commands do not run. The host's own commands are
-what the UI calls.
+Commands run in the Rust `host/` binary. For linking an experimental Rattle
+C ABI backend on Linux, see `examples/rattle-backend/` and `docs/ABI.md`.
 
 ## Develop
 

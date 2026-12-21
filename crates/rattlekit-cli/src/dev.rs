@@ -67,37 +67,20 @@ pub fn ensure_backend(project: &Path) -> Result<(), Error> {
         Backend::None => Ok(()),
         Backend::Unsupported => {
             eprintln!(
-                "rattlekit: backend/src/main.rt found but the Rattle backend links on Linux only; skipping the rattle toolchain check"
+                "rattlekit: backend/src/main.rt found but the Rattle backend links on Linux only; skipping"
             );
             Ok(())
         }
         Backend::Build => {
-            // The backend is not linked into the host in 0.0.1, so a missing
-            // Rattle toolchain is a warning: a Rust-only app still runs.
             if which::which("rattle").is_err() {
                 eprintln!(
-                    "rattlekit: warning: backend/src/main.rt found but `rattle` is not on PATH; skipping the backend build (install: {RATTLE_INSTALL})"
+                    "rattlekit: warning: backend/src/main.rt found but `rattle` is not on PATH; skipping (install: {RATTLE_INSTALL})"
                 );
-                return Ok(());
+            } else {
+                eprintln!(
+                    "rattlekit: warning: backend/src/main.rt found, but automatic Rattle backend linking is not implemented yet: Rattle backends use Bazel `rattle_exports` + `rattle_join` on x86-64 Linux (see docs/ABI.md and examples/rattle-backend/)"
+                );
             }
-            // The host build script does not invoke rattle, so rebuild here to
-            // avoid running a stale backend.
-            let status = Command::new("rattle")
-                .arg("build")
-                .current_dir(&backend)
-                .status()
-                .map_err(|e| {
-                    format!(
-                        "failed to run `rattle build` in `{}`: {e}",
-                        backend.display()
-                    )
-                })?;
-            exit_like(status, "rattle build")?;
-            // The backend is built, not linked: say so instead of letting a
-            // successful build look like a running backend.
-            eprintln!(
-                "rattlekit: warning: the Rattle backend was built, but it is NOT linked into the host: the C ABI is experimental and not wired in RattleKit 0.0.1, so backend commands do not run"
-            );
             Ok(())
         }
     }

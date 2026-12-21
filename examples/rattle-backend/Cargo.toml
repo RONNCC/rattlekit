@@ -1,0 +1,10 @@
+[package]
+name = "rattle-backend-example"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rattlekit = { path = "../../crates/rattlekit", default-features = false, features = ["backend"] }

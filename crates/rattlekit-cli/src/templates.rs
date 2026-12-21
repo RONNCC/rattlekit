@@ -21,10 +21,6 @@ pub const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../rattlekit/ui/rattlekit.css"),
     ),
     (
-        "backend/src/main.rt",
-        include_str!("../templates/app/backend/src/main.rt"),
-    ),
-    (
         "host/Cargo.toml",
         include_str!("../templates/app/host/Cargo.toml"),
     ),
