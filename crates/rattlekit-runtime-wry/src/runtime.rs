@@ -8,7 +8,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -163,6 +164,11 @@ struct Shared {
     next_window: AtomicU32,
     next_webview: AtomicU32,
     pending: Mutex<Vec<Pending>>,
+    /// Set once the event loop reached `LoopDestroyed`. Calls that block on a
+    /// reply poll it, so a worker never outlives a loop that will never run
+    /// its command (the macOS `terminate:` path exits the process without
+    /// dropping the loop's queued events).
+    closed: AtomicBool,
 }
 
 /// Main-thread-owned window and webview state. Neither tao's `Window` nor
@@ -260,10 +266,30 @@ struct WryBackend {
 
 impl WryBackend {
     fn send(&self, command: RuntimeCommand) -> Result<(), RuntimeError> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(RuntimeError::Closed);
+        }
         self.shared
             .proxy
             .send_event(RuntimeEvent::Command(command))
             .map_err(|_| RuntimeError::Closed)
+    }
+
+    /// Waits for a reply posted by the loop. Instead of blocking forever on
+    /// a command the loop can no longer run, gives up with
+    /// [`RuntimeError::Closed`] once the loop reached `LoopDestroyed`.
+    fn wait<T>(&self, answer: mpsc::Receiver<T>) -> Result<T, RuntimeError> {
+        loop {
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Ok(value) => return Ok(value),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(RuntimeError::Closed),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.shared.closed.load(Ordering::Acquire) {
+                        return Err(RuntimeError::Closed);
+                    }
+                }
+            }
+        }
     }
 
     /// Queues work from the loop's thread and wakes the loop to drain it.
@@ -312,7 +338,7 @@ impl RuntimeBackend for WryBackend {
         }
         let (reply, answer) = mpsc::channel();
         self.send(RuntimeCommand::CreateWindow { id, attrs, reply })?;
-        answer.recv().map_err(|_| RuntimeError::Closed)??;
+        self.wait(answer)??;
         Ok(WindowId(id))
     }
 
@@ -337,7 +363,7 @@ impl RuntimeBackend for WryBackend {
             attrs,
             reply,
         })?;
-        answer.recv().map_err(|_| RuntimeError::Closed)??;
+        self.wait(answer)??;
         Ok(WebviewId(id))
     }
 
@@ -366,7 +392,7 @@ impl RuntimeBackend for WryBackend {
             title: title.to_string(),
             reply,
         })?;
-        answer.recv().map_err(|_| RuntimeError::Closed)?
+        self.wait(answer)?
     }
 
     fn window_action(&self, window: WindowId, action: WindowAction) -> Result<(), RuntimeError> {
@@ -382,7 +408,7 @@ impl RuntimeBackend for WryBackend {
             action,
             reply,
         })?;
-        answer.recv().map_err(|_| RuntimeError::Closed)?
+        self.wait(answer)?
     }
 
     fn set_devtools(&self, webview: WebviewId, open: bool) -> Result<(), RuntimeError> {
@@ -398,7 +424,7 @@ impl RuntimeBackend for WryBackend {
             open,
             reply,
         })?;
-        answer.recv().map_err(|_| RuntimeError::Closed)?
+        self.wait(answer)?
     }
 
     fn set_close_hook(&self, hook: CloseHook) -> Result<(), RuntimeError> {
@@ -407,7 +433,7 @@ impl RuntimeBackend for WryBackend {
         }
         let (reply, answer) = mpsc::channel();
         self.send(RuntimeCommand::SetCloseHook { hook, reply })?;
-        answer.recv().map_err(|_| RuntimeError::Closed)?
+        self.wait(answer)?
     }
 
     fn focus_window(&self, window: WindowId) {
@@ -428,7 +454,7 @@ impl RuntimeBackend for WryBackend {
             window: window.0,
             reply,
         })?;
-        answer.recv().map_err(|_| RuntimeError::Closed)?
+        self.wait(answer)?
     }
 
     fn event_proxy(&self) -> EventProxy {
@@ -476,6 +502,8 @@ pub struct WryRuntime {
     windows: Option<Arc<Mutex<HashMap<String, WindowId>>>>,
     /// Worker pool to drain and exit hook to run when the loop exits.
     exit: Option<(ExitWork, Box<dyn FnOnce()>)>,
+    /// Name shown in the macOS app menu ("Hide <name>", "Quit <name>").
+    app_name: String,
 }
 
 impl WryRuntime {
@@ -499,6 +527,12 @@ impl WryRuntime {
     /// label is dropped from it too.
     pub fn track_windows(mut self, windows: Arc<Mutex<HashMap<String, WindowId>>>) -> Self {
         self.windows = Some(windows);
+        self
+    }
+
+    /// Sets the app name used by the macOS app menu. Defaults to `RattleKit`.
+    pub fn with_app_name(mut self, name: impl Into<String>) -> Self {
+        self.app_name = name.into();
         self
     }
 
@@ -532,12 +566,12 @@ impl Runtime for WryRuntime {
         // Only once the loop exists: a failed first call must not pin the
         // wrong thread, or later main-thread work would be queued forever.
         let _ = MAIN_THREAD.set(std::thread::current().id());
-        install_default_menu()?;
         let shared = Arc::new(Shared {
             proxy: event_loop.create_proxy(),
             next_window: AtomicU32::new(0),
             next_webview: AtomicU32::new(0),
             pending: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
         });
         let backend = Arc::new(WryBackend {
             shared: shared.clone(),
@@ -551,6 +585,7 @@ impl Runtime for WryRuntime {
             webviews: None,
             windows: None,
             exit: None,
+            app_name: "RattleKit".into(),
         })
     }
 
@@ -570,6 +605,7 @@ impl Runtime for WryRuntime {
             webviews,
             windows,
             exit,
+            app_name,
             ..
         } = self;
         MAIN.with(|main| {
@@ -585,7 +621,7 @@ impl Runtime for WryRuntime {
 
         // Every return path below leaves the thread-local empty: a later
         // `run` in this process must not see this run's windows.
-        let result = run_loop(event_loop, &shared, &proxy, &handle, callback);
+        let result = run_loop(event_loop, &shared, &proxy, &handle, &app_name, callback);
         MAIN.with(|main| *main.borrow_mut() = MainState::default());
         result
     }
@@ -597,15 +633,17 @@ fn run_loop(
     shared: &Arc<Shared>,
     proxy: &EventLoopProxy<RuntimeEvent>,
     handle: &RuntimeHandle,
+    app_name: &str,
     callback: impl FnOnce(&RuntimeHandle) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
-    let (mut exit_work, mut on_exit) = MAIN.with(|main| {
+    let exit_slots = MAIN.with(|main| {
         let mut state = main.borrow_mut();
-        (state.exit_work.take(), state.on_exit.take())
+        Rc::new(RefCell::new((state.exit_work.take(), state.on_exit.take())))
     });
     // Every return from here on runs the exit path, so a pool and exit hook
     // handed to `run_exit` are never dropped unrun.
-    let early = callback(handle)
+    let early = install_default_menu(app_name)
+        .and_then(|()| callback(handle))
         .and_then(|()| {
             MAIN.with(|main| drain_pending(shared, proxy, &event_loop, &mut main.borrow_mut()))
         })
@@ -618,7 +656,7 @@ fn run_loop(
             }
         });
     if let Err(error) = early {
-        let _ = finish_exit(&mut exit_work, EXIT_DRAIN_TIMEOUT, &mut on_exit);
+        run_exit_once(&exit_slots);
         return Err(error);
     }
 
@@ -627,6 +665,14 @@ fn run_loop(
     // never run. The callback still gets every event; the loop ends on
     // `ControlFlow::Exit`. Window and webview failures after the callback
     // post `Exit` through the proxy.
+    //
+    // macOS Cmd+Q sends `terminate:`, which ends the process from inside
+    // `NSApp run` without returning from `run_return`; tao reports it only as
+    // `LoopDestroyed`. So an exit the runtime did not ask for runs the exit
+    // path right there. One it did ask for runs it after the loop is dropped
+    // (below), where queued replies already observe `Closed`.
+    let loop_slots = Rc::clone(&exit_slots);
+    let mut exiting = false;
     event_loop.run_return(move |event, target, control_flow| {
         // Every source of an exit request funnels into `exit`, applied
         // once at the end of the event: closing the last window must end
@@ -638,7 +684,18 @@ fn run_loop(
         match event {
             Event::NewEvents(_) => *control_flow = ControlFlow::Wait,
             Event::UserEvent(RuntimeEvent::Wake) => {}
-            Event::UserEvent(RuntimeEvent::Exit) => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(RuntimeEvent::Exit) => {
+                *control_flow = ControlFlow::Exit;
+                exiting = true;
+            }
+            Event::LoopDestroyed => {
+                // Blocked workers stop waiting on commands this loop will
+                // never run, so the drain below is not held up by them.
+                shared.closed.store(true, Ordering::Release);
+                if !exiting {
+                    run_exit_once(&loop_slots);
+                }
+            }
             Event::UserEvent(RuntimeEvent::Command(command)) => {
                 exit |= apply_command(command, target)
             }
@@ -686,14 +743,24 @@ fn run_loop(
         }
         if exit {
             *control_flow = ControlFlow::Exit;
+            exiting = true;
         }
     });
     // The loop has returned, so drop it first: its event channel holds
     // commands (and their reply senders) that will never run, and a
     // worker blocked waiting on one must get `Closed` at the drain.
     drop(event_loop);
-    let _ = finish_exit(&mut exit_work, EXIT_DRAIN_TIMEOUT, &mut on_exit);
+    run_exit_once(&exit_slots);
     Ok(())
+}
+
+/// The exit work and hook, taken by whichever exit path gets there first.
+type ExitSlots = RefCell<(Option<ExitWork>, Option<Box<dyn FnOnce()>>)>;
+
+/// Runs [`finish_exit`] on the shared slots; later calls find them empty.
+fn run_exit_once(slots: &ExitSlots) {
+    let (work, on_exit) = &mut *slots.borrow_mut();
+    let _ = finish_exit(work, EXIT_DRAIN_TIMEOUT, on_exit);
 }
 
 /// Whether closing a window should end the event loop.
@@ -708,7 +775,7 @@ fn exits_after_close(remaining: usize) -> bool {
 /// implement. Elsewhere this does nothing: Linux and Windows keep their
 /// current behavior (no menu), and the webview handles those shortcuts there.
 #[cfg(target_os = "macos")]
-fn install_default_menu() -> Result<(), RuntimeError> {
+fn install_default_menu(app_name: &str) -> Result<(), RuntimeError> {
     use objc2::sel;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
@@ -739,9 +806,14 @@ fn install_default_menu() -> Result<(), RuntimeError> {
     }
 
     let app_menu = NSMenu::new(mtm);
-    let app_item = item(mtm, "Hide RattleKit", sel!(hide:), "h");
+    let app_item = item(mtm, &format!("Hide {app_name}"), sel!(hide:), "h");
     app_menu.addItem(&app_item);
-    app_menu.addItem(&item(mtm, "Quit RattleKit", sel!(terminate:), "q"));
+    app_menu.addItem(&item(
+        mtm,
+        &format!("Quit {app_name}"),
+        sel!(terminate:),
+        "q",
+    ));
     let app_root = NSMenuItem::new(mtm);
     app_root.setSubmenu(Some(&app_menu));
 
@@ -764,7 +836,7 @@ fn install_default_menu() -> Result<(), RuntimeError> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn install_default_menu() -> Result<(), RuntimeError> {
+fn install_default_menu(_app_name: &str) -> Result<(), RuntimeError> {
     Ok(())
 }
 
@@ -1017,6 +1089,7 @@ fn create_webview(
         ipc_handler,
         custom_protocols,
         allowed_origins,
+        external_origins,
     } = attrs;
     let mut builder = WebViewBuilder::new().with_url(url);
     for script in initialization_script {
@@ -1050,7 +1123,12 @@ fn create_webview(
         });
     }
 
-    let webview = build_webview(builder, tao_window, &schemes, &allowed_origins)?;
+    let policy = NavPolicy {
+        schemes,
+        allowed_origins,
+        external_origins,
+    };
+    let webview = build_webview(builder, tao_window, policy)?;
     webviews.push((id, webview));
     Ok(())
 }
@@ -1088,36 +1166,101 @@ enum Navigation {
     OpenExternal,
 }
 
-/// Decides a navigation: the app's own pages load in the webview, an external
-/// `http(s)` page opens in the user's browser instead of replacing the app
-/// (or being dropped), and anything else (file, data, a foreign host on the
-/// app's scheme) is blocked.
-fn navigation_decision(url: &str, schemes: &[String], allowed_origins: &[String]) -> Navigation {
-    if navigation_allowed(url, schemes, allowed_origins) {
-        return Navigation::Allow;
-    }
-    match origin_of(url).as_deref().and_then(|o| o.split_once("://")) {
-        Some((scheme, _))
-            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
-        {
-            Navigation::OpenExternal
+/// What a webview may navigate to and open: the app's own pages, and the
+/// `app.security.openExternal` origins that go to the OS browser.
+struct NavPolicy {
+    schemes: Vec<String>,
+    allowed_origins: Vec<String>,
+    /// Origins (or `*`) from `app.security.openExternal`.
+    external_origins: Vec<String>,
+}
+
+impl NavPolicy {
+    /// Decides a navigation: the app's own pages load in the webview, an
+    /// `http(s)` page whose origin is listed in `openExternal` (or any, with
+    /// `*`) opens in the OS browser, and everything else (file, data, an
+    /// unlisted host, a foreign host on the app's scheme) is blocked.
+    fn decide(&self, url: &str) -> Navigation {
+        if navigation_allowed(url, &self.schemes, &self.allowed_origins) {
+            return Navigation::Allow;
         }
-        _ => Navigation::Block,
+        let Some(origin) = origin_of(url) else {
+            return Navigation::Block;
+        };
+        let web = origin
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme == "http" || scheme == "https");
+        let listed = self.external_origins.iter().any(|entry| {
+            entry == "*" || origin_of(entry).is_some_and(|o| o.eq_ignore_ascii_case(&origin))
+        });
+        if web && listed {
+            Navigation::OpenExternal
+        } else {
+            Navigation::Block
+        }
+    }
+
+    /// Applies [`NavPolicy::decide`]; returns whether the webview itself may
+    /// load `url`. An external page is handed to the browser instead, and a
+    /// block is logged once.
+    fn navigate(&self, url: &str) -> bool {
+        match self.decide(url) {
+            Navigation::Allow => true,
+            Navigation::OpenExternal => {
+                open_external(url);
+                false
+            }
+            Navigation::Block => {
+                log_blocked(url);
+                false
+            }
+        }
+    }
+
+    /// A `target=_blank` link or `window.open`: never a webview window, but
+    /// the same decision as a navigation.
+    fn new_window(&self, url: &str) -> wry::NewWindowResponse {
+        self.navigate(url);
+        wry::NewWindowResponse::Deny
+    }
+}
+
+/// One stderr line for a blocked navigation. The URL's path and query stay
+/// out of it (they can be large or private); only the origin is named.
+fn log_blocked(url: &str) {
+    match origin_of(url) {
+        Some(origin) if origin.starts_with("http://") || origin.starts_with("https://") => {
+            eprintln!(
+                "rattlekit: blocked navigation to {origin}; to open it in the browser, \
+                 list it in app.security.openExternal"
+            )
+        }
+        Some(origin) => eprintln!("rattlekit: blocked navigation to {origin}"),
+        None => eprintln!(
+            "rattlekit: blocked navigation to a {:?} URL",
+            url.split(':').next().unwrap_or_default()
+        ),
     }
 }
 
 /// Opens `url` in the OS browser. Best effort: a failure is logged, never
-/// propagated into the webview callback.
+/// propagated into the webview callback. Only called for `http(s)` URLs, and
+/// `open` hands the URL to the OS launcher as data, never through a shell
+/// (on Windows that is `ShellExecuteExW`, not `cmd`).
+///
+/// The launch runs on its own thread so the UI thread never blocks:
+/// `open::that_detached` waits for `/usr/bin/open` on macOS, observes each
+/// Linux launcher for up to 250 ms, and on Windows `ShellExecuteExW` can
+/// stall behind a busy shell. It does not wait for the browser itself, and
+/// the launcher is waited on or reaped by a background thread, so no child
+/// is left as a zombie.
 fn open_external(url: &str) {
-    #[cfg(target_os = "macos")]
-    let (program, args) = ("open", vec![url]);
-    #[cfg(target_os = "windows")]
-    let (program, args) = ("cmd", vec!["/C", "start", "", url]);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let (program, args) = ("xdg-open", vec![url]);
-    if let Err(error) = std::process::Command::new(program).args(args).spawn() {
-        eprintln!("rattlekit: cannot open {url:?} in the browser: {error}");
-    }
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        if let Err(error) = open::that_detached(&url) {
+            eprintln!("rattlekit: cannot open {url:?} in the browser: {error}");
+        }
+    });
 }
 
 /// The IPC message for a request posted by the webview of `window`.
@@ -1132,24 +1275,23 @@ fn ipc_message(window: &str, request: &wry::http::Request<String>) -> IpcMessage
 fn build_webview<'a>(
     builder: WebViewBuilder<'a>,
     window: &'a Window,
-    schemes: &[String],
-    allowed_origins: &[String],
+    policy: NavPolicy,
 ) -> Result<WebView, RuntimeError> {
     // Only the app's own protocol (and the configured dev origin) may be
     // navigated to: a page loaded from elsewhere must never inherit the
     // IPC bridge.
-    let schemes = schemes.to_vec();
-    let allowed_origins = allowed_origins.to_vec();
-    let builder = builder.with_navigation_handler(move |url| {
-        match navigation_decision(&url, &schemes, &allowed_origins) {
-            Navigation::Allow => true,
-            Navigation::Block => false,
-            Navigation::OpenExternal => {
-                open_external(&url);
-                false
-            }
-        }
-    });
+    let policy = Arc::new(policy);
+    let for_new_window = Arc::clone(&policy);
+    // wry 0.55 hands the navigation handler only the URL, not the platform's
+    // navigation action, so the main frame and subframes cannot be told
+    // apart. Residual behaviour on macOS and WebKitGTK: a frame navigation
+    // (an iframe's src or a link inside one) is decided like a main-frame
+    // one, so an iframe bound for an `openExternal` origin opens a browser
+    // tab instead of the iframe loading (the handler still returns false).
+    // Windows WebView2 only reports top-level navigations to this handler.
+    let builder = builder
+        .with_navigation_handler(move |url| policy.navigate(&url))
+        .with_new_window_req_handler(move |url, _features| for_new_window.new_window(&url));
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::WindowExtUnix;
@@ -1506,30 +1648,76 @@ mod tests {
         assert!(!exits_after_close(1));
     }
 
+    fn policy(external: &[&str]) -> NavPolicy {
+        NavPolicy {
+            schemes: vec!["rattlekit".to_string()],
+            allowed_origins: vec!["rattlekit://localhost".to_string()],
+            external_origins: external.iter().map(|o| o.to_string()).collect(),
+        }
+    }
+
     #[test]
-    fn external_http_navigations_open_in_the_browser() {
-        // The app's origin stays in the webview; an outside http(s) page is
-        // handed to the OS browser instead of silently dropped; anything
-        // else (a foreign host on the app's own scheme, file, data) is
-        // still blocked outright.
-        let schemes = vec!["rattlekit".to_string()];
-        let origins = vec!["rattlekit://localhost".to_string()];
-        let decide = |url: &str| navigation_decision(url, &schemes, &origins);
+    fn external_navigation_is_blocked_by_default() {
+        let policy = policy(&[]);
         assert_eq!(
-            decide("rattlekit://localhost/index.html"),
+            policy.decide("rattlekit://localhost/index.html"),
             Navigation::Allow
         );
-        assert_eq!(decide("about:blank"), Navigation::Allow);
-        assert_eq!(decide("https://example.com/docs"), Navigation::OpenExternal);
-        assert_eq!(decide("http://example.com/"), Navigation::OpenExternal);
-        assert_eq!(decide("HTTP://Example.com/x"), Navigation::OpenExternal);
+        assert_eq!(policy.decide("about:blank"), Navigation::Allow);
         for url in [
+            "https://example.com/docs",
+            "http://example.com/",
             "rattlekit://evil.example/",
             "file:///etc/passwd",
             "data:text/html,hi",
             "nonsense",
         ] {
-            assert_eq!(decide(url), Navigation::Block, "{url} must be blocked");
+            assert_eq!(policy.decide(url), Navigation::Block, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_listed_origins_open_in_the_browser() {
+        let policy = policy(&["https://docs.example.com", "http://localhost:3000"]);
+        for url in [
+            "https://docs.example.com/a/b?x=1&y=2",
+            "HTTPS://Docs.Example.com:443/",
+            "http://localhost:3000/",
+        ] {
+            assert_eq!(policy.decide(url), Navigation::OpenExternal, "{url}");
+        }
+        for url in [
+            "http://docs.example.com/",
+            "https://docs.example.com:8443/",
+            "https://example.com/",
+            "https://docs.example.com.evil.com/",
+            // The host is evil.com: `&` and `\` do not extend the origin.
+            "https://docs.example.com&calc.exe@evil.com/",
+            "https://evil.com\\@docs.example.com/",
+        ] {
+            assert_eq!(policy.decide(url), Navigation::Block, "{url}");
+        }
+    }
+
+    #[test]
+    fn star_opens_any_http_origin_but_no_other_scheme() {
+        let policy = policy(&["*"]);
+        assert_eq!(
+            policy.decide("https://example.com/?a=1&b=2"),
+            Navigation::OpenExternal
+        );
+        assert_eq!(
+            policy.decide("http://example.com&calc.exe/"),
+            Navigation::OpenExternal
+        );
+        for url in [
+            "file:///etc/passwd",
+            "ms-msdt:/id",
+            "javascript:alert(1)",
+            "rattlekit://evil.example/",
+            "ftp://example.com/",
+        ] {
+            assert_eq!(policy.decide(url), Navigation::Block, "{url}");
         }
     }
 
@@ -1680,5 +1868,24 @@ mod tests {
         assert_eq!(left, 0);
         // The drain finished before either callback ran.
         assert_eq!(*order.lock().unwrap(), ["command", "first", "second"]);
+    }
+
+    #[test]
+    fn exit_work_runs_once_across_exit_paths() {
+        // The loop's LoopDestroyed handler and the post-loop path both call
+        // `run_exit_once`; whichever comes second must find nothing to run.
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook_order = Arc::clone(&order);
+        let slots: ExitSlots = RefCell::new((
+            exit_state(Box::new(SlowDrain {
+                delay: Duration::ZERO,
+                left: 0,
+                order: Arc::clone(&order),
+            })),
+            Some(Box::new(move || hook_order.lock().unwrap().push("hook"))),
+        ));
+        run_exit_once(&slots);
+        run_exit_once(&slots);
+        assert_eq!(*order.lock().unwrap(), ["command", "hook"]);
     }
 }

@@ -35,4 +35,10 @@ pub enum ConfigError {
         "invalid permission id {0:?}: expected allow-<command>, deny-<command> or core:default"
     )]
     InvalidPermission(String),
+    /// An `app.security.openExternal` entry is not `*` or a bare http/https origin.
+    #[error(
+        "invalid app.security.openExternal entry {0}: expected \"*\" or a bare http/https \
+         origin such as \"https://docs.example.com\""
+    )]
+    InvalidOpenExternal(String),
 }

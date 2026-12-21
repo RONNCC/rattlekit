@@ -226,6 +226,10 @@ pub struct WebviewAttributes {
     /// development; production leaves it empty. IPC trust is the app's
     /// (`rattlekit::app`), which checks its own origins and the dev origin.
     pub allowed_origins: Vec<String>,
+    /// `http(s)` origins (`app.security.openExternal`) that a navigation is
+    /// allowed to hand to the OS browser, or `*` for any. External
+    /// navigation is blocked when it is empty.
+    pub external_origins: Vec<String>,
 }
 
 impl WebviewAttributes {
@@ -247,6 +251,7 @@ impl fmt::Debug for WebviewAttributes {
             )
             .field("custom_protocols", &self.custom_protocols)
             .field("allowed_origins", &self.allowed_origins)
+            .field("external_origins", &self.external_origins)
             .finish()
     }
 }
