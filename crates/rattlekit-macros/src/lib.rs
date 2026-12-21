@@ -57,6 +57,11 @@ pub fn generate_context(_input: TokenStream) -> TokenStream {
 ///
 /// let handler = rattlekit::generate_handler![greet];
 /// ```
+///
+/// The hidden wrapper `#[command]` emits takes the command function's
+/// visibility, so `generate_handler!` can name it from another module only
+/// when the function is at least `pub(crate)`. A private command works from
+/// the module that defines it.
 #[proc_macro]
 pub fn generate_handler(input: TokenStream) -> TokenStream {
     expand_handler(input.into())
