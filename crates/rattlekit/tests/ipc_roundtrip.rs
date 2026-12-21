@@ -195,6 +195,33 @@ fn builder_without_capabilities_allows_nothing() {
 }
 
 #[test]
+fn two_apps_in_one_process_each_see_their_own_state() {
+    struct Name(&'static str);
+    fn whoami(invoke: Invoke) -> InvokeResponse {
+        Ok(json!({ "name": invoke.manager().state::<Name>().0 }))
+    }
+    let app = |name: &'static str| {
+        Builder::new()
+            .manage(Name(name))
+            .invoke_handler(whoami)
+            .build(context(&app_config("{}")))
+            .unwrap()
+    };
+    let first = app("first");
+    let second = app("second");
+    let raw = r#"{"id":1,"command":"whoami","payload":null}"#;
+    assert_eq!(
+        handle_raw(first.invoke_handler(), raw).unwrap(),
+        r#"window.__RATTLEKIT__.resolve(1, true, JSON.parse("{\"name\":\"first\"}"))"#
+    );
+    // The second app must not see the first one's manager.
+    assert_eq!(
+        handle_raw(second.invoke_handler(), raw).unwrap(),
+        r#"window.__RATTLEKIT__.resolve(1, true, JSON.parse("{\"name\":\"second\"}"))"#
+    );
+}
+
+#[test]
 fn managed_state_is_reachable_from_a_command() {
     struct Greeting(&'static str);
 

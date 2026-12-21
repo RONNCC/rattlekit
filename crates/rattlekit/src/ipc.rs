@@ -1,5 +1,6 @@
 //! Command dispatch between frontend and backend.
 
+use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -9,6 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acl::Acl;
+use crate::manager::Manager;
 
 /// Number of worker threads that run commands off the UI thread.
 pub const WORKERS: usize = 2;
@@ -29,7 +31,11 @@ pub const QUEUE_BYTE_CAPACITY: usize = 64 * 1024 * 1024;
 /// `token` is the per-page secret from the injected initialization script
 /// (see [`token_matches`]). It is optional here so tests and benches can send
 /// bare envelopes; the app's IPC handler requires it for real pages.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+///
+/// `window` and `manager` are host-side context, never part of the envelope:
+/// a page that sends either field is rejected as an unknown field, and
+/// [`dispatch`] fills in the calling window from the label the host knows.
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invoke {
     id: u32,
@@ -37,6 +43,37 @@ pub struct Invoke {
     payload: Value,
     #[serde(default)]
     token: Option<String>,
+    /// Label of the window whose webview sent the message, from the host.
+    #[serde(skip)]
+    window: Option<String>,
+    /// The manager of the app that dispatched the message.
+    #[serde(skip)]
+    manager: Option<Arc<Manager>>,
+}
+
+impl fmt::Debug for Invoke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Invoke")
+            .field("id", &self.id)
+            .field("command", &self.command)
+            .field("payload", &self.payload)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("window", &self.window)
+            .field("manager", &self.manager.is_some())
+            .finish()
+    }
+}
+
+/// Only what came over the wire and the window label: two invokes that differ
+/// only in their app's manager are the same request.
+impl PartialEq for Invoke {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.command == other.command
+            && self.payload == other.payload
+            && self.token == other.token
+            && self.window == other.window
+    }
 }
 
 impl Invoke {
@@ -46,6 +83,8 @@ impl Invoke {
             command: command.into(),
             payload,
             token: None,
+            window: None,
+            manager: None,
         }
     }
 
@@ -64,6 +103,32 @@ impl Invoke {
     /// The page token the bridge sent, if any.
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref()
+    }
+
+    /// The label of the window that sent the invoke, as the host knows it.
+    ///
+    /// Empty for an invoke that did not come through [`dispatch`] (a bare
+    /// [`Invoke::new`] in a test or bench).
+    pub fn window(&self) -> &str {
+        self.window.as_deref().unwrap_or_default()
+    }
+
+    /// The manager of the app that dispatched the invoke.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the invoke did not come from an app's handler (a bare
+    /// [`Invoke::new`]): injected command state needs an app to have built it.
+    pub fn manager(&self) -> &Arc<Manager> {
+        self.manager
+            .as_ref()
+            .expect("rattlekit: Invoke::manager() called outside an app's dispatch")
+    }
+
+    /// Attaches the app's manager to the invoke the handler receives.
+    pub(crate) fn with_manager(mut self, manager: Arc<Manager>) -> Self {
+        self.manager = Some(manager);
+        self
     }
 }
 
@@ -456,6 +521,10 @@ pub fn dispatch<H: CommandHandler + ?Sized>(
     };
     let id = invoke.id();
     let response = if acl.resolve(window, invoke.command()) {
+        // The label is the host's, never the page's: the envelope has no
+        // field for it, so a page cannot claim to be another window.
+        let mut invoke = invoke;
+        invoke.window = Some(window.to_string());
         handler.handle(invoke)
     } else {
         Err(InvokeError::CommandNotFound)
@@ -950,6 +1019,37 @@ mod tests {
             parse_invoke(r#"{"id":3,"command":"echo","payload":null,"extra":true}"#),
             None
         );
+    }
+
+    #[test]
+    fn rejects_a_page_supplied_window_field() {
+        // The label is host-side: an envelope naming one is malformed, never
+        // trusted.
+        assert_eq!(
+            parse_invoke(r#"{"id":3,"command":"echo","payload":null,"window":"main"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn dispatch_sets_the_window_label_from_the_host() {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&seen);
+        let handler = move |invoke: Invoke| {
+            *sink.lock().unwrap() = invoke.window().to_string();
+            Ok(Value::Null)
+        };
+        let acl = acl_main_only();
+        assert!(dispatch(
+            &handler,
+            &acl,
+            "main",
+            r#"{"id":1,"command":"echo","payload":null}"#
+        )
+        .is_some());
+        assert_eq!(*seen.lock().unwrap(), "main");
+        // A bare invoke carries no label.
+        assert_eq!(Invoke::new(1, "echo", Value::Null).window(), "");
     }
 
     #[test]

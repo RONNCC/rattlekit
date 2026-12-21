@@ -12,13 +12,18 @@ use crate::app::AppHandle;
 #[cfg(feature = "wry")]
 use std::sync::Arc;
 
-/// One setup hook, run before the event loop starts.
+/// One setup hook, run before the event loop starts. It gets the app's
+/// [`AppHandle`] and [`Manager`].
 #[cfg(feature = "wry")]
-pub type SetupHook = Arc<dyn Fn(&AppHandle) + Send + Sync>;
+pub type SetupHook = Arc<dyn Fn(&AppHandle, &Manager) + Send + Sync>;
 
 /// One exit hook, run after the worker drain.
 #[cfg(feature = "wry")]
 pub type ExitHook = Arc<dyn Fn(&Manager) + Send + Sync>;
+
+/// One close-requested hook: `true` lets the window `label` close.
+#[cfg(feature = "wry")]
+pub type CloseRequestedHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// One deferred [`Builder::manage`] insert into the final manager.
 type StateInsert = Box<dyn FnOnce(&Manager) + Send + Sync>;
@@ -41,6 +46,9 @@ pub struct Builder {
     /// Setup hooks, run in registration order before the event loop starts.
     #[cfg(feature = "wry")]
     on_setup: Vec<SetupHook>,
+    /// Decides whether a window may close: `true` lets it.
+    #[cfg(feature = "wry")]
+    close_requested: Option<CloseRequestedHook>,
 }
 
 impl Builder {
@@ -84,10 +92,10 @@ impl Builder {
 
     /// Overrides where capability files referenced by the config are read
     /// from. An explicit override wins over embedded capabilities; without
-    /// one the capabilities embedded by `generate_context!` are used, falling
-    /// back to `<rattlekit.json dir>/capabilities` in debug builds only (the
-    /// convention `rattlekit init`, the examples and the docs use). A release
-    /// build with nothing embedded is an error.
+    /// one the capabilities embedded by `generate_context!` are used, and a
+    /// config with no capabilities at all gets a deny-all allowlist (never a
+    /// disk fallback, in debug or release). A release build that references
+    /// a capability it did not embed is an error.
     pub fn capabilities_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.capabilities_dir = Some(dir.into());
         self
@@ -110,16 +118,33 @@ impl Builder {
 
     /// Runs `f` before any window is created and before the event loop starts.
     ///
-    /// Hooks run in registration order and get the [`AppHandle`]. No window
-    /// exists yet, so [`AppHandle::create_window`] from a hook is queued and
-    /// applied when the loop starts; retitling or focusing an existing window
-    /// from a hook fails until the configured windows are open.
+    /// Hooks run in registration order and get the [`AppHandle`] and the
+    /// app's [`Manager`], so a hook can register state or load data the
+    /// commands then see. No window exists yet, so
+    /// [`AppHandle::create_window`] from a hook is queued and applied when the
+    /// loop starts; retitling or focusing an existing window from a hook
+    /// fails until the configured windows are open.
     #[cfg(feature = "wry")]
     pub fn on_setup<F>(mut self, f: F) -> Self
     where
-        F: Fn(&AppHandle) + Send + Sync + 'static,
+        F: Fn(&AppHandle, &Manager) + Send + Sync + 'static,
     {
         self.on_setup.push(Arc::new(f));
+        self
+    }
+
+    /// Decides whether a window may close: `true` lets it, `false` keeps it
+    /// open. `f` gets the window's label.
+    ///
+    /// Installed on the runtime before the event loop starts; a later call
+    /// replaces an earlier one. The hook runs on the runtime's loop thread,
+    /// so it must return promptly: a dialog blocks the UI until answered.
+    #[cfg(feature = "wry")]
+    pub fn on_close_requested<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&str) -> bool + Send + Sync + 'static,
+    {
+        self.close_requested = Some(Arc::new(f));
         self
     }
 
@@ -166,7 +191,7 @@ impl Builder {
             }
         }
         // An explicit directory wins; otherwise resolve the configured
-        // capabilities, falling back to disk for dev builds.
+        // capabilities from what `generate_context!` embedded.
         //
         // Inline capabilities are never embedded, so the embedded branch is
         // keyed on the config having any entry, not on a non-empty table:
@@ -175,23 +200,14 @@ impl Builder {
         let has_capabilities = !context.config().app.security.capabilities.is_empty();
         let acl = match self.capabilities_dir {
             Some(dir) => Acl::from_config(context.config(), &dir)?,
+            // A config that lists capabilities must have them embedded, in
+            // debug as in release: a reference missing from the table is an
+            // error, never a disk lookup or a silent allow.
             None if has_capabilities => {
                 Acl::from_embedded(context.capabilities(), context.config())?
             }
-            // Dev-only: a release build must carry its capabilities
-            // embedded, or the env/cwd would decide what is allowed.
-            None if cfg!(debug_assertions) => Acl::from_config(
-                context.config(),
-                &default_capabilities_dir(context.config_path()),
-            )?,
-            None => {
-                return Err(Error::InvalidConfig(
-                    "no capabilities embedded and no capabilities_dir set: \
-                     generate_context! embeds referenced capabilities, so add them to \
-                     app.security.capabilities, or set Builder::capabilities_dir"
-                        .into(),
-                ))
-            }
+            // No capabilities at all: deny everything, in release as in debug.
+            None => Acl::default(),
         };
         // After the manager is final: `manage` before `manager` must survive.
         for insert in self.pending_state {
@@ -206,26 +222,13 @@ impl Builder {
             self.workers.unwrap_or(crate::ipc::WORKERS),
         );
         #[cfg(feature = "wry")]
-        let app = app.with_hooks(self.on_setup, self.on_exit);
+        let app = app.with_hooks(self.on_setup, self.on_exit, self.close_requested);
         Ok(app)
     }
 
     /// Builds the app and runs it.
     pub fn run(self, context: Context) -> Result<(), Error> {
         self.build(context)?.run()
-    }
-}
-
-/// Where capability files live when neither an override nor embedded
-/// capabilities are available: `capabilities/` next to `rattlekit.json`, else
-/// `capabilities/` in the current directory.
-///
-/// Dev-only fallback: a bundled app carries its capabilities embedded, so
-/// this path is for `cargo run` and the examples, never for a shipped build.
-fn default_capabilities_dir(config_path: Option<&std::path::Path>) -> std::path::PathBuf {
-    match config_path.and_then(std::path::Path::parent) {
-        Some(dir) => dir.join("capabilities"),
-        None => std::path::PathBuf::from("capabilities"),
     }
 }
 
@@ -264,16 +267,40 @@ mod tests {
     }
 
     #[test]
-    fn default_capabilities_dir_is_next_to_the_config() {
-        let path = std::path::Path::new("/app/rattlekit.json");
-        assert_eq!(
-            default_capabilities_dir(Some(path)),
-            std::path::PathBuf::from("/app/capabilities")
-        );
-        assert_eq!(
-            default_capabilities_dir(None),
-            std::path::PathBuf::from("capabilities")
-        );
+    fn no_capabilities_gets_a_deny_all_acl() {
+        // No capabilities listed, nothing embedded, no override: the app
+        // still builds (in release as in debug) and allows nothing.
+        let config: Config = serde_json::from_str(
+            r#"{"productName":"t","version":"0.0.1","identifier":"com.example.t","app":{}}"#,
+        )
+        .unwrap();
+        let app = Builder::new()
+            .build(Context::new(config, ASSETS, &[]))
+            .unwrap();
+        assert!(!app.acl().resolve("main", "greet"));
+        assert!(!app.acl().resolve("*", "greet"));
+    }
+
+    #[test]
+    fn a_listed_capability_must_be_embedded() {
+        // The config references `default`, nothing was embedded and no dir was
+        // set: an error naming it, never a silent deny or a disk fallback.
+        let err = Builder::new()
+            .build(context())
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("default"), "{err}");
+        assert!(err.contains("not embedded"), "{err}");
+    }
+
+    #[cfg(feature = "wry")]
+    #[test]
+    fn on_close_requested_keeps_the_hook() {
+        let builder = Builder::new().on_close_requested(|label| label != "quitting");
+        let hook = builder.close_requested.as_ref().expect("hook");
+        assert!(!hook("quitting"));
+        assert!(hook("main"));
     }
 
     #[test]
