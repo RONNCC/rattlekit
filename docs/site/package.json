@@ -1,0 +1,15 @@
+{
+  "name": "rattlekit-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "stage": "rm -rf content && mkdir -p content/docs && cp ../../docs/*.md content/docs/ && cp -R ../../docs/images content/docs/images && cp ../../DESIGN.md ../../CONTRIBUTING.md content/",
+    "dev": "npm run stage && vitepress dev",
+    "build": "npm run stage && vitepress build && cp -R landing/. .vitepress/dist/ && rm -rf content",
+    "serve": "vitepress serve"
+  },
+  "devDependencies": {
+    "linkinator": "8.1.0",
+    "vitepress": "1.6.4"
+  }
+}

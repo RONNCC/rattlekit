@@ -1,38 +1,84 @@
 name: Pages
 
-# The docs site in docs/site, published to GitHub Pages on every push to the
-# default branch. Requires Pages to be configured with "GitHub Actions" as its
-# source (Settings -> Pages).
+# The docs site in docs/site: VitePress renders docs/*.md plus DESIGN.md and
+# CONTRIBUTING.md (copied into a gitignored staging folder by the build) into
+# real pages under /rattlekit/docs/, next to the hand-written landing page. Pushed to the
+# default branch it deploys to GitHub Pages; pull requests build and
+# link-check without deploying. Requires Pages to be configured with
+# "GitHub Actions" as its source (Settings -> Pages).
+
 on:
   push:
     branches: [master, main]
-    paths: ["docs/site/**", "scripts/sync-ui.sh", "crates/rattlekit/ui/**", ".github/workflows/pages.yml"]
+    paths:
+      - "docs/**"
+      - "DESIGN.md"
+      - "CONTRIBUTING.md"
+      - "crates/rattlekit/ui/**"
+      - "scripts/sync-ui.sh"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "DESIGN.md"
+      - "CONTRIBUTING.md"
+      - "crates/rattlekit/ui/**"
+      - "scripts/sync-ui.sh"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/site/package-lock.json
+      - name: Check the kit copy is in sync
+        run: |
+          ./scripts/sync-ui.sh
+          git diff --exit-code ui/rattlekit.css \
+            docs/site/landing/rattlekit.css docs/site/.vitepress/theme/tokens.css
+      - name: Install
+        working-directory: docs/site
+        run: npm ci
+      - name: Build (fails on dead internal links)
+        working-directory: docs/site
+        run: npm run build
+      - name: Crawl every internal link
+        working-directory: docs/site
+        run: |
+          npx vitepress serve --port 4173 &
+          server=$!
+          trap 'kill $server' EXIT
+          timeout 30 bash -c 'until curl -sf http://localhost:4173/rattlekit/ >/dev/null; do sleep 1; done'
+          npx linkinator http://localhost:4173/rattlekit/ --recurse --skip 'https://*'
+      - name: Upload artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/site/.vitepress/dist
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Check the kit copy is in sync
-        run: |
-          ./scripts/sync-ui.sh
-          git diff --exit-code docs/site/rattlekit.css ui/rattlekit.css
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/site
       - id: deployment
         uses: actions/deploy-pages@v4
