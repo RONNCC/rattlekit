@@ -7,7 +7,8 @@ use crate::templates::TEMPLATES;
 
 /// Placeholder for the app name in every template file.
 const NAME: &str = "{{name}}";
-const VERSION: &str = "{{version}}";
+/// Placeholder for the git reference the generated host pins.
+const PIN: &str = "{{pin}}";
 
 /// Write the app template tree into `path`.
 pub fn run(
@@ -27,23 +28,39 @@ pub fn run(
     validate_name(&name)?;
     check_target(&dir, force)?;
 
+    let rev = option_env!("RATTLEKIT_REV");
+    let pin = pin(env!("CARGO_PKG_VERSION"), rev);
     for (rel, contents) in TEMPLATES {
         let file = dir.join(rel);
+        // `--force` into an existing repository must not drop its ignore
+        // rules: that is how secrets get committed.
+        if *rel == ".gitignore" && file.exists() {
+            continue;
+        }
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("could not create `{}`: {e}", parent.display()))?;
         }
-        fs::write(
-            &file,
-            contents
-                .replace(NAME, &name)
-                .replace(VERSION, env!("CARGO_PKG_VERSION")),
-        )
-        .map_err(|e| format!("could not write `{}`: {e}", file.display()))?;
+        fs::write(&file, contents.replace(NAME, &name).replace(PIN, &pin))
+            .map_err(|e| format!("could not write `{}`: {e}", file.display()))?;
     }
 
     println!("created `{name}` in {}", dir.display());
+    if let Some(rev) = rev {
+        println!(
+            "note: unreleased CLI: host/Cargo.toml pins commit {rev}, which must be pushed to GitHub"
+        );
+    }
     Ok(())
+}
+
+/// The release tag, or the CLI's own commit when it was built from anything
+/// else, so the generated app matches the CLI's code.
+fn pin(version: &str, rev: Option<&str>) -> String {
+    match rev {
+        Some(rev) => format!("rev = \"{rev}\""),
+        None => format!("tag = \"v{version}\""),
+    }
 }
 
 /// Ask for the app name, Enter keeps the default.
@@ -171,10 +188,29 @@ mod tests {
         let config = fs::read_to_string(dir.join("rattlekit.json")).unwrap();
         assert!(config.contains("\"productName\": \"demo\""), "{config}");
         assert!(config.contains("com.example.demo"), "{config}");
-        // The host is pinned to this CLI's release, not to moving HEAD.
+        // The host is pinned to this CLI's code, not to moving HEAD.
         let host = fs::read_to_string(dir.join("host/Cargo.toml")).unwrap();
-        let tag = format!("tag = \"v{}\"", env!("CARGO_PKG_VERSION"));
-        assert_eq!(host.matches(&tag).count(), 2, "{host}");
+        let pin = pin(env!("CARGO_PKG_VERSION"), option_env!("RATTLEKIT_REV"));
+        assert_eq!(host.matches(&pin).count(), 2, "{host}");
+        assert!(!host.contains("{{"), "{host}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pins_the_tag_for_a_release_and_the_commit_otherwise() {
+        assert_eq!(pin("1.2.3", None), "tag = \"v1.2.3\"");
+        assert_eq!(pin("1.2.3", Some("abc123")), "rev = \"abc123\"");
+    }
+
+    #[test]
+    fn force_keeps_an_existing_gitignore() {
+        let dir = temp_dir("gitignore");
+        fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+        run(Some(dir.clone()), Some("app".into()), true, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(".gitignore")).unwrap(),
+            ".env\n"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

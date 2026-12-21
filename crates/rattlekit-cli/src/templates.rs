@@ -2,6 +2,7 @@
 
 /// Files written by `rattlekit init`, as (relative path, contents).
 pub const TEMPLATES: &[(&str, &str)] = &[
+    (".gitignore", include_str!("../templates/app/.gitignore")),
     (
         "rattlekit.json",
         include_str!("../templates/app/rattlekit.json"),

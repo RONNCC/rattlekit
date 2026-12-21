@@ -36,8 +36,8 @@ rattlekit build
 The host pulls the RattleKit crates from git:
 
 ```toml
-rattlekit = { git = "https://github.com/RONNCC/rattlekit", tag = "v{{version}}" }
-rattlekit-build = { git = "https://github.com/RONNCC/rattlekit", tag = "v{{version}}" }
+rattlekit = { git = "https://github.com/RONNCC/rattlekit", {{pin}} }
+rattlekit-build = { git = "https://github.com/RONNCC/rattlekit", {{pin}} }
 ```
 
 If you are developing the framework itself, point those at your checkout:
