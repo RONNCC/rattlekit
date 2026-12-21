@@ -24,7 +24,7 @@ pub const UI_CSS: &str = include_str!("../ui/rattlekit.css");
 pub const CSP_BASELINE: &str = "base-uri 'none'; form-action 'none'; object-src 'none'";
 
 /// Builtin strict CSP used when the app config sets no `csp`.
-pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; object-src 'none'";
+pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 /// The policy to serve: the builtin one when unset, else the configured one
 /// with [`CSP_BASELINE`] appended. A directive the custom policy already

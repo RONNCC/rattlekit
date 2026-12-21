@@ -2,6 +2,11 @@
 // The host injects this file as an initialization script and answers
 // messages with window.__RATTLEKIT__.resolve(id, ok, payload).
 (function () {
+  // Initialization scripts run in every frame, so a page the app embeds sees
+  // this file too. The bridge belongs to the top-level app page only: the
+  // host sets the page token in the top frame alone, and a subframe gets
+  // nothing to call.
+  if (window !== window.top) return;
   var pending = new Map();
   var listeners = new Map();
   // Monotonic from a random start, so ids do not repeat across page loads.

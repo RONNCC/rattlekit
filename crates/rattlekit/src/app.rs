@@ -23,9 +23,9 @@ use crate::acl::Acl;
 use crate::assets;
 use crate::assets::AssetResolver;
 #[cfg(feature = "wry")]
-use crate::builder::{ExitHook, SetupHook};
+use crate::builder::{CloseRequestedHook, ExitHook, SetupHook};
 use crate::error::Error;
-use crate::ipc::{self, CommandHandler};
+use crate::ipc::{self, CommandHandler, Invoke};
 use crate::manager::Manager;
 
 /// Runtime data generated for an app: its configuration and embedded assets.
@@ -103,6 +103,8 @@ pub struct App {
     on_setup: Vec<SetupHook>,
     #[cfg(feature = "wry")]
     on_exit: Vec<ExitHook>,
+    #[cfg(feature = "wry")]
+    on_close_requested: Option<CloseRequestedHook>,
 }
 
 impl App {
@@ -116,16 +118,19 @@ impl App {
     ) -> Self {
         let Context { config, .. } = context;
         let manager = Arc::new(manager);
-        // Commands reach the app's state through `rattlekit::manager()`, the
-        // way Tauri's commands inject `State`: the handler's arguments no
-        // longer have to carry it. `build` runs once per process before the
-        // loop starts, so this is the manager every command runs against.
-        // A second `App` in the same process keeps the first manager, as the
-        // emitter does; the set only fails when the slot is already filled.
-        let _ = CURRENT_MANAGER.set(Some(Arc::clone(&manager)));
+        // Commands reach the app's state through the `Invoke` they are handed
+        // (`#[command]` injects `invoke.manager()`): the manager is attached
+        // here, on the app's own handler, so two apps in one process each
+        // see their own state.
+        let invoke_handler: Arc<dyn CommandHandler + Send + Sync> = {
+            let manager = Arc::clone(&manager);
+            Arc::new(move |invoke: Invoke| {
+                invoke_handler.handle(invoke.with_manager(Arc::clone(&manager)))
+            })
+        };
         Self {
             config,
-            invoke_handler: Arc::from(invoke_handler),
+            invoke_handler,
             asset_resolver,
             manager,
             acl,
@@ -134,14 +139,22 @@ impl App {
             on_setup: Vec::new(),
             #[cfg(feature = "wry")]
             on_exit: Vec::new(),
+            #[cfg(feature = "wry")]
+            on_close_requested: None,
         }
     }
 
     /// Installs the lifecycle hooks, run in registration order.
     #[cfg(feature = "wry")]
-    pub(crate) fn with_hooks(mut self, on_setup: Vec<SetupHook>, on_exit: Vec<ExitHook>) -> Self {
+    pub(crate) fn with_hooks(
+        mut self,
+        on_setup: Vec<SetupHook>,
+        on_exit: Vec<ExitHook>,
+        on_close_requested: Option<CloseRequestedHook>,
+    ) -> Self {
         self.on_setup = on_setup;
         self.on_exit = on_exit;
+        self.on_close_requested = on_close_requested;
         self
     }
 
@@ -189,8 +202,7 @@ impl App {
         };
         use rattlekit_runtime_wry::WryRuntime;
 
-        // The manager commands see. `App::new` also put it in
-        // `CURRENT_MANAGER` for injected command arguments.
+        // The manager commands see is attached to every invoke by `App::new`.
         let App {
             config,
             invoke_handler,
@@ -200,6 +212,7 @@ impl App {
             workers,
             on_setup,
             on_exit,
+            on_close_requested,
         } = self;
         // `rattlekit dev` exports the dev server URL; `build.devUrl` is the
         // fallback, and the embedded assets are used when neither is set.
@@ -243,9 +256,11 @@ impl App {
         // the origin check below sees the posting frame's URL on macOS and
         // Windows, but on Linux wry fills the IPC request's URI from the
         // webview's current top-level page, so a subframe's message arrives
-        // with the top page's URI. A cross-origin frame cannot read the token
-        // (the initialization script runs in the main frame only), and a
-        // same-origin frame is app content. Kept next to the webview map.
+        // with the top page's URI. Initialization scripts run in every frame,
+        // so the token script is guarded with `window === window.top`: a
+        // subframe's bridge has no token, and a message without one is
+        // dropped. A same-origin subframe is app content and already trusted.
+        // Kept next to the webview map.
         let page_tokens: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let runtime = WryRuntime::new()?
@@ -411,14 +426,21 @@ impl App {
             page_tokens: Arc::clone(&page_tokens),
             webview_factory: Arc::clone(&webview_attrs),
         });
-        // Setup hooks see the same handle commands get. No window exists yet,
-        // so `AppHandle::create_window` from a hook is queued for the loop
-        // (the runtime doc for `on_setup` says so).
+        // Setup hooks see the same handle and state commands get. No window
+        // exists yet, so `AppHandle::create_window` from a hook is queued for
+        // the loop (the runtime doc for `on_setup` says so).
         if !on_setup.is_empty() {
             let app_handle = manager.state::<AppHandle>();
             for hook in &on_setup {
-                hook(&app_handle);
+                hook(&app_handle, &manager);
             }
+        }
+        // The close hook is installed before the loop starts, so the first
+        // close it can see is already gated.
+        if let Some(close) = on_close_requested {
+            window_handle
+                .set_close_hook(Box::new(move |label: &str| close(label)))
+                .map_err(Error::from)?;
         }
 
         // The exit path drains the pool (bounded) and then runs the exit
@@ -909,9 +931,11 @@ pub(crate) fn validate_window_url(url: &str) -> Result<(), String> {
 }
 
 /// The URL one window loads, when its `WindowConfig` sets one: a page path
-/// resolves against the app's asset root, and an absolute URL is loaded as
-/// is, but only on an origin the app navigates to (its own or the dev
-/// server). Anything else is refused and the caller keeps the app URL.
+/// resolves against the dev server when one is active for this build (the
+/// page is served from there), else against the app's asset root; an absolute
+/// URL is loaded as is, but only on an origin the app navigates to (its own
+/// or the dev server). Anything else is refused and the caller keeps the app
+/// URL.
 fn window_url(url: Option<&str>, dev_origin: Option<&str>) -> Option<String> {
     let url = url.filter(|url| !url.is_empty())?;
     if is_absolute_url(url) {
@@ -922,10 +946,14 @@ fn window_url(url: Option<&str>, dev_origin: Option<&str>) -> Option<String> {
         return None;
     }
     let path = url.trim_start_matches("./");
-    // Always the rattlekit:// form: on Windows wry rewrites exactly that
-    // prefix to http://rattlekit.localhost before the protocol handler sees
-    // it, and an http:// URL written here would bypass the handler.
-    Some(format!("{}/{}", APP_ORIGIN, path))
+    // The dev server serves the whole frontend in development, so a relative
+    // page is one of its routes. Without one (release, or no devUrl), the
+    // page is an embedded asset. Always the rattlekit:// form without a dev
+    // origin: on Windows wry rewrites exactly that prefix to
+    // http://rattlekit.localhost before the protocol handler sees it, and an
+    // http:// URL written here would bypass the handler.
+    let base = dev_origin.unwrap_or(APP_ORIGIN);
+    Some(format!("{}/{path}", base.trim_end_matches('/')))
 }
 
 /// The app's own origin, in the scheme the custom protocol is registered
@@ -985,10 +1013,16 @@ fn token_matches(expected: Option<&str>, sent: Option<&str>) -> bool {
 /// The initialization script that tells the bridge which window it runs in
 /// and the token to send with every invoke. Both are JSON string literals, so
 /// a quote in either cannot break out of the script.
+///
+/// Guarded to the top frame: initialization scripts run in subframes too, and
+/// a frame the app did not author (a cross-origin embed) must not see the
+/// token. A subframe therefore never gets one, and its messages are dropped.
 fn window_script(label: &str, token: &str) -> String {
     format!(
-        "window.__RATTLEKIT_WINDOW__ = {{ label: {} }};\n\
-         window.__RATTLEKIT_TOKEN__ = {};",
+        "if (window === window.top) {{\n\
+         window.__RATTLEKIT_WINDOW__ = {{ label: {} }};\n\
+         window.__RATTLEKIT_TOKEN__ = {};\n\
+         }}",
         ipc::js_str(label),
         ipc::js_str(token)
     )
@@ -1010,26 +1044,6 @@ fn event_script(script: &str, origins: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(" || ");
     format!("if ({allowed}) {{ {script} }}")
-}
-
-/// The manager of the app that was built, for commands that inject state.
-///
-/// `Manager` is not `Clone`-able out of a webview thread any other way, and
-/// the handler runs on worker threads that have no other route back to the
-/// app. One slot, set once by [`App::new`] before the event loop starts.
-static CURRENT_MANAGER: std::sync::OnceLock<Option<Arc<Manager>>> = std::sync::OnceLock::new();
-
-/// The manager of the running app, for injected command arguments.
-///
-/// # Panics
-///
-/// Panics when no app has been built yet: a command only runs from a built
-/// app's IPC handler, so this means the argument was injected outside one.
-pub fn manager() -> Arc<Manager> {
-    CURRENT_MANAGER
-        .get()
-        .and_then(|manager| manager.clone())
-        .expect("rattlekit::manager() called before any app was built")
 }
 
 /// The origins the embedded app is served from. wry serves a custom
@@ -1714,7 +1728,7 @@ mod tests {
     fn window_urls_resolve_per_window() {
         use rattlekit_config::config::WindowConfig;
         let dev = Some("http://localhost:5173");
-        let attrs = |url: Option<&str>, label: &str| {
+        let attrs = |url: Option<&str>, label: &str, origin: Option<&str>| {
             let window = WindowConfig {
                 label: label.into(),
                 url: url.map(str::to_owned),
@@ -1722,19 +1736,28 @@ mod tests {
             };
             // What the app's per-window attribute builder computes.
             (
-                window_url(window.url.as_deref(), dev).unwrap_or_else(|| webview_url(dev)),
+                window_url(window.url.as_deref(), origin).unwrap_or_else(|| webview_url(origin)),
                 window_script(&window.label, "test-token"),
             )
         };
 
-        // Two windows, two urls: a relative page and the dev origin, each
-        // its own, plus the default app url when none is set.
-        let (main_url, main_script) = attrs(Some("settings.html"), "main");
-        let (dev_url, dev_script) = attrs(Some("http://localhost:5173/app"), "dev");
-        let (default_url, _) = attrs(None, "plain");
-        assert_eq!(main_url, "rattlekit://localhost/settings.html");
+        // Two windows, two urls: in development a relative page is a route on
+        // the dev server, and an absolute url on its origin loads as is.
+        let (main_url, main_script) = attrs(Some("settings.html"), "main", dev);
+        let (dev_url, dev_script) = attrs(Some("http://localhost:5173/app"), "dev", dev);
+        let (default_url, _) = attrs(None, "plain", dev);
+        assert_eq!(main_url, "http://localhost:5173/settings.html");
         assert_eq!(dev_url, "http://localhost:5173/app");
         assert_eq!(default_url, "http://localhost:5173");
+        // Without a dev server a relative page is an embedded asset.
+        assert_eq!(
+            window_url(Some("settings.html"), None).as_deref(),
+            Some("rattlekit://localhost/settings.html")
+        );
+        assert_eq!(
+            window_url(Some("./deep/page.html"), None).as_deref(),
+            Some("rattlekit://localhost/deep/page.html")
+        );
         // Each window's script names its own label.
         assert!(main_script.contains("\"main\""), "{main_script}");
         assert!(dev_script.contains("\"dev\""), "{dev_script}");
@@ -1746,22 +1769,32 @@ mod tests {
 
     #[test]
     fn window_script_escapes_the_label_and_token() {
+        let script = window_script("main", "abc123");
+        assert!(
+            script.starts_with("if (window === window.top) {"),
+            "{script}"
+        );
+        assert!(script.ends_with('}'), "{script}");
         assert_eq!(
-            window_script("main", "abc123"),
-            "window.__RATTLEKIT_WINDOW__ = { label: \"main\" };\n\
-             window.__RATTLEKIT_TOKEN__ = \"abc123\";"
+            script,
+            "if (window === window.top) {\n\
+             window.__RATTLEKIT_WINDOW__ = { label: \"main\" };\n\
+             window.__RATTLEKIT_TOKEN__ = \"abc123\";\n\
+             }"
         );
         // Quotes stay inside the JSON string literals.
         let script = window_script(r#"a"b\c"#, r#"t"k\e"#);
-        let label_line = script.lines().next().expect("label line");
+        let label_line = script.lines().nth(1).expect("label line");
         let literal = label_line
+            .trim()
             .strip_prefix("window.__RATTLEKIT_WINDOW__ = { label: ")
             .and_then(|rest| rest.strip_suffix(" };"))
             .expect("script shape");
         let label: serde_json::Value = serde_json::from_str(literal).expect("json literal");
         assert_eq!(label, serde_json::Value::String(r#"a"b\c"#.into()));
-        let token_line = script.lines().nth(1).expect("token line");
+        let token_line = script.lines().nth(2).expect("token line");
         let literal = token_line
+            .trim()
             .strip_prefix("window.__RATTLEKIT_TOKEN__ = ")
             .and_then(|rest| rest.strip_suffix(";"))
             .expect("script shape");
