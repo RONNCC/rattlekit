@@ -58,6 +58,19 @@ footer {
   text-decoration: underline;
 }
 
+/* Below about 380px the wordmark and five links no longer share a row. */
+@media (max-width: 380px) {
+  .nav {
+    flex-wrap: wrap;
+    gap: var(--rk-space-2) var(--rk-space-4);
+  }
+
+  .nav nav {
+    flex-wrap: wrap;
+    gap: var(--rk-space-2) var(--rk-space-3);
+  }
+}
+
 .hero {
   padding: var(--rk-space-6) 0 var(--rk-space-5);
 }
