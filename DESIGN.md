@@ -59,7 +59,7 @@ The bridge JS is injected via `with_initialization_script`; it defines `window._
 
 ### C ABI (abi/rattlekit.h, already written)
 
-Backend exports `rattlekit_app_init`, `rattlekit_app_shutdown`, `rattlekit_dispatch` (two-phase buffer). Host provides `rattlekit_host { user, emit, abi_version }`. The host declares these as `extern "C"` in `crates/rattlekit/src/abi.rs` guarded by feature `backend` (default off), with weak fallbacks: when no backend is linked, `rattlekit_dispatch` returns a JSON error `{"error":"no backend linked"}`. Always declare on `target_os = "linux"` only; other platforms compile a stub.
+Backend exports `rattlekit_app_init`, `rattlekit_app_shutdown`, `rattlekit_dispatch` (two-phase buffer). Host provides `rattlekit_host { user, emit, abi_version }`. The host declares these as `extern "C"` in `crates/rattlekit/src/abi.rs` guarded by feature `backend` (default off) on `target_os = "linux"` only; other platforms (and builds without the feature) compile a stub whose `Backend::dispatch` returns `AbiError::Unsupported` and whose `CommandHandler::handle` returns `InvokeError::Backend`.
 
 ## What 0.0.1 deliberately does NOT have
 

@@ -29,9 +29,9 @@ fn hostname() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-// `name` is optional: the form may send nothing, and a primitive would reject
-// the UI's `{ name }` object, so the payload is an object with a defaulted field.
-#[rattlekit::command(payload = "object")]
+// `name` is optional: the form may send nothing, and object shape is the
+// default for payload arguments.
+#[rattlekit::command]
 fn greet(name: Option<String>) -> Result<rattlekit::serde_json::Value, String> {
     let name = name.as_deref().unwrap_or("world");
     Ok(json!({ "message": format!("Hello, {name}!") }))

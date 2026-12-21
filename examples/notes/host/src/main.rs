@@ -346,7 +346,7 @@ fn main() -> rattlekit::Result<()> {
     let notes = std::sync::Arc::new(Notes::new());
     let for_setup = notes.clone();
     rattlekit::Builder::new()
-        .on_setup(move |handle| prepare(handle, for_setup.clone()))
+        .on_setup(move |handle, _manager| prepare(handle, for_setup.clone()))
         .manage(notes)
         .invoke_handler(rattlekit::generate_handler![
             notes_list,
