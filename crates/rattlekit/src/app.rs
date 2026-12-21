@@ -213,7 +213,6 @@ impl App {
         } else {
             config.app.windows.clone()
         };
-        validate_window_labels(&windows).map_err(Error::Config)?;
         let config = Arc::new(config);
         let resolver = Arc::new(asset_resolver);
         let acl = Arc::new(acl);
@@ -229,9 +228,13 @@ impl App {
         let window_ids: Arc<Mutex<HashMap<String, WindowId>>> =
             Arc::new(Mutex::new(HashMap::new()));
         // Window label -> the token its page was initialized with. The bridge
-        // must echo it on every invoke, so a frame that never ran the
-        // initialization script (which on Linux may be attributed to this
-        // window's URL) cannot forge a message. Kept next to the webview map.
+        // must echo it on every invoke, and it is the per-message barrier:
+        // the origin check below sees the posting frame's URL on macOS and
+        // Windows, but on Linux wry fills the IPC request's URI from the
+        // webview's current top-level page, so a subframe's message arrives
+        // with the top page's URI. A cross-origin frame cannot read the token
+        // (the initialization script runs in the main frame only), and a
+        // same-origin frame is app content. Kept next to the webview map.
         let page_tokens: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let runtime = WryRuntime::new()?
@@ -249,12 +252,26 @@ impl App {
             }),
         };
 
+        // The dev server (if any) is the only other origin the bridge
+        // trusts: `rattlekit dev` loads the frontend from it.
+        let dev_origin: Option<String> = dev_url.as_deref().and_then(rattlekit_runtime::origin_of);
+        // The app's own origin always, plus the dev server when configured:
+        // navigation is limited to these.
+        let mut allowed_origins: Vec<String> = app_origins()
+            .iter()
+            .map(|origin| (*origin).to_string())
+            .collect();
+        allowed_origins.extend(dev_origin.iter().cloned());
+
         {
-            // Events evaluate in the webview of their target window.
+            // Events evaluate in the webview of their target window, and only
+            // while that webview still shows a trusted page: a window that
+            // navigated elsewhere must not receive them.
             let wry = wry.clone();
             let webviews = Arc::clone(&webviews);
+            let event_origins = allowed_origins.clone();
             crate::event::set_emitter(Box::new(move |event: &crate::event::Event| {
-                let script = event.to_js();
+                let script = event_script(&event.to_js(), &event_origins);
                 let mut map = lock_or_recover(&webviews);
                 match event.target() {
                     crate::event::EventTarget::Any => {
@@ -309,16 +326,6 @@ impl App {
             }
         });
 
-        // The dev server (if any) is the only other origin the bridge
-        // trusts: `rattlekit dev` loads the frontend from it.
-        let dev_origin: Option<String> = dev_url.as_deref().and_then(rattlekit_runtime::origin_of);
-        // The app's own origin always, plus the dev server when configured:
-        // navigation is limited to these.
-        let mut allowed_origins: Vec<String> = app_origins()
-            .iter()
-            .map(|origin| (*origin).to_string())
-            .collect();
-        allowed_origins.extend(dev_origin.iter().cloned());
         // Kept for per-window URLs: the ipc handler below takes ownership.
         let dev_origin_for_url = dev_origin.clone();
         let dev_origin_for_ipc = dev_origin_for_url.clone();
@@ -371,9 +378,7 @@ impl App {
         let page_tokens_for_factory = Arc::clone(&page_tokens);
         let webview_attrs: WebviewFactory =
             Arc::new(move |window: &rattlekit_config::config::WindowConfig| {
-                let token = page_token();
-                lock_or_recover(&page_tokens_for_factory)
-                    .insert(window.label.clone(), token.clone());
+                let token = page_token_for(&page_tokens_for_factory, &window.label);
                 WebviewAttributes {
                     url: window_url(window.url.as_deref(), dev_origin_for_url.as_deref())
                         .unwrap_or_else(|| initial_url.clone()),
@@ -529,7 +534,19 @@ impl AppHandle {
                 .with_resizable(config.resizable)
                 .with_min_size(config.min_width, config.min_height),
         )?;
-        lock_or_recover(&self.windows).insert(label.to_string(), id);
+        {
+            // Checked again under the lock: the check above may have raced
+            // another create for the same label, and the loser must not
+            // overwrite the winner's entry. Its window is closed instead, so
+            // the lock is not held across the runtime call.
+            let mut windows = lock_or_recover(&self.windows);
+            if windows.contains_key(label) {
+                drop(windows);
+                let _ = self.handle.close_window(id);
+                return Err(Error::Runtime(format!("window {label:?} already exists")));
+            }
+            windows.insert(label.to_string(), id);
+        }
         // A window without a webview has no bridge, no IPC and no protocol:
         // create both, as the configured windows do.
         let attrs = (self.webview_factory)(config);
@@ -546,6 +563,9 @@ impl AppHandle {
                 let mut windows = lock_or_recover(&self.windows);
                 if windows.get(label) == Some(&id) {
                     windows.remove(label);
+                    // The token lives exactly as long as the window entry:
+                    // no page ever saw this one.
+                    lock_or_recover(&self.page_tokens).remove(label);
                 }
                 Err(Error::from(error))
             }
@@ -654,28 +674,6 @@ fn targeted<E>(
     }
 }
 
-/// Rejects empty or duplicate window labels: the webview map is keyed by
-/// label, so a duplicate would silently replace an earlier window.
-fn validate_window_labels(
-    windows: &[rattlekit_config::config::WindowConfig],
-) -> Result<(), rattlekit_config::ConfigError> {
-    let mut seen = std::collections::HashSet::new();
-    for window in windows {
-        if window.label.is_empty() {
-            return Err(rattlekit_config::ConfigError::InvalidWindow(
-                "window label must not be empty".into(),
-            ));
-        }
-        if !seen.insert(window.label.as_str()) {
-            return Err(rattlekit_config::ConfigError::InvalidWindow(format!(
-                "duplicate window label {:?}",
-                window.label
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// The dev server URL: the runtime env `rattlekit dev` sets wins over
 /// `build.devUrl`; an empty value counts as unset. Only a debug build uses
 /// it (`debug`): a release binary never loads (or trusts) a dev origin.
@@ -779,6 +777,17 @@ fn page_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The token of `label`'s page, creating it on first use: one token per
+/// window, not per webview, so a webview recreated for a label keeps the
+/// token its page already has. `close` removes it, so a new window under a
+/// reused label gets a fresh one.
+fn page_token_for(tokens: &Mutex<HashMap<String, String>>, label: &str) -> String {
+    lock_or_recover(tokens)
+        .entry(label.to_string())
+        .or_insert_with(page_token)
+        .clone()
+}
+
 /// Whether a message's `sent` token is the `expected` one for its page. Both
 /// must be present and equal: a missing token never matches, and a page
 /// without a token accepts nothing.
@@ -808,6 +817,24 @@ fn window_script(label: &str, token: &str) -> String {
     )
 }
 
+/// The event script, limited to pages on `origins`: it runs in whatever page
+/// the webview currently shows, and a page that navigated off the trusted
+/// origins must not receive the event. `location.origin` is unforgeable, so
+/// page script cannot redirect the check.
+fn event_script(script: &str, origins: &[String]) -> String {
+    let allowed = origins
+        .iter()
+        .map(|origin| {
+            format!(
+                "location.origin.toLowerCase() === {}",
+                ipc::js_str(&origin.to_ascii_lowercase())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" || ");
+    format!("if ({allowed}) {{ {script} }}")
+}
+
 /// The origins the embedded app is served from. wry serves a custom
 /// protocol as `http://<scheme>.localhost` on Windows and as
 /// `<scheme>://localhost` elsewhere, so this is the one place that knows
@@ -823,6 +850,14 @@ fn app_origins() -> &'static [&'static str] {
 /// Whether `uri` may talk over the bridge: one of the app's own origins
 /// exactly (any case), or the dev server origin when one is configured. The
 /// origins are compared whole: a bare `rattlekit:` prefix is not trusted.
+///
+/// What `uri` is depends on the platform: the posting frame's URL on macOS
+/// and Windows, the webview's current top-level page on Linux (wry builds the
+/// IPC request from `webview.uri()` there). So on Linux this bounds the page
+/// the webview shows, not the frame that posted, and the page token is the
+/// per-message check; on the other two it is per-frame. Hiding the token from
+/// a same-origin frame would mean merging it into the bridge script instead
+/// of a global, which is not a small change.
 fn trusted_origin(uri: &str, dev_origin: Option<&str>) -> bool {
     let origin = rattlekit_runtime::origin_of(uri);
     let matches = |allowed: &str| {
@@ -1016,13 +1051,13 @@ mod tests {
     }
 
     #[cfg(feature = "wry")]
-    fn test_factory() -> WebviewFactory {
+    fn test_factory(page_tokens: Arc<Mutex<HashMap<String, String>>>) -> WebviewFactory {
         use rattlekit_runtime::{AssetRequest, AssetResponse, CustomProtocol};
         Arc::new(
-            |window: &rattlekit_config::config::WindowConfig| WebviewAttributes {
+            move |window: &rattlekit_config::config::WindowConfig| WebviewAttributes {
                 url: "rattlekit://localhost/".into(),
                 initialization_script: vec![
-                    window_script(&window.label, "test-token"),
+                    window_script(&window.label, &page_token_for(&page_tokens, &window.label)),
                     assets::BRIDGE_JS.into(),
                 ],
                 ipc_handler: Some(Box::new(|_: rattlekit_runtime::IpcMessage| {})),
@@ -1041,12 +1076,13 @@ mod tests {
 
     #[cfg(feature = "wry")]
     fn app_handle(windows: HashMap<String, WindowId>) -> AppHandle {
+        let page_tokens = Arc::new(Mutex::new(HashMap::new()));
         AppHandle {
             handle: RuntimeHandle::new(Arc::new(NoopBackend)),
             windows: Arc::new(Mutex::new(windows)),
             webviews: Arc::new(Mutex::new(HashMap::new())),
-            page_tokens: Arc::new(Mutex::new(HashMap::new())),
-            webview_factory: test_factory(),
+            webview_factory: test_factory(Arc::clone(&page_tokens)),
+            page_tokens,
         }
     }
 
@@ -1083,6 +1119,106 @@ mod tests {
             .any(|script| script.contains("__RATTLEKIT_WINDOW__")));
         assert_eq!(attrs.custom_protocols.len(), 1);
         assert_eq!(attrs.custom_protocols[0].name, "rattlekit");
+    }
+
+    /// A backend whose window creation holds until both racers are inside it,
+    /// so the label check and the insert interleave the worst way.
+    #[cfg(feature = "wry")]
+    struct BarrierBackend {
+        entered: std::sync::Barrier,
+        next: std::sync::atomic::AtomicU32,
+        closed: Mutex<Vec<WindowId>>,
+    }
+
+    #[cfg(feature = "wry")]
+    impl rattlekit_runtime::RuntimeBackend for BarrierBackend {
+        fn create_window(
+            &self,
+            _attrs: rattlekit_runtime::WindowAttributes,
+        ) -> Result<WindowId, rattlekit_runtime::RuntimeError> {
+            let id = WindowId(self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+            // Both creates pass AppHandle's label check before either inserts.
+            self.entered.wait();
+            Ok(id)
+        }
+        fn create_webview(
+            &self,
+            _window: WindowId,
+            _attrs: rattlekit_runtime::WebviewAttributes,
+        ) -> Result<WebviewId, rattlekit_runtime::RuntimeError> {
+            Ok(WebviewId(0))
+        }
+        fn set_window_title(
+            &self,
+            _window: WindowId,
+            _title: &str,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn focus_window(&self, _window: WindowId) {}
+        fn close_window(&self, window: WindowId) -> Result<(), rattlekit_runtime::RuntimeError> {
+            self.closed.lock().expect("closed").push(window);
+            Ok(())
+        }
+        fn run_on_main_thread(
+            &self,
+            _f: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn evaluate_script(
+            &self,
+            _webview: WebviewId,
+            _js: &str,
+        ) -> Result<(), rattlekit_runtime::RuntimeError> {
+            Ok(())
+        }
+        fn event_proxy(&self) -> rattlekit_runtime::EventProxy {
+            rattlekit_runtime::EventProxy::new(|_| Ok(()))
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "wry")]
+    fn concurrent_creates_for_one_label_have_one_winner() {
+        use rattlekit_config::config::WindowConfig;
+        let backend = Arc::new(BarrierBackend {
+            entered: std::sync::Barrier::new(2),
+            next: std::sync::atomic::AtomicU32::new(0),
+            closed: Mutex::new(Vec::new()),
+        });
+        let page_tokens = Arc::new(Mutex::new(HashMap::new()));
+        let handle = AppHandle {
+            handle: RuntimeHandle::new(backend.clone()),
+            windows: Arc::new(Mutex::new(HashMap::new())),
+            webviews: Arc::new(Mutex::new(HashMap::new())),
+            webview_factory: test_factory(Arc::clone(&page_tokens)),
+            page_tokens,
+        };
+        let window = WindowConfig {
+            label: "main".into(),
+            ..WindowConfig::default()
+        };
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| handle.create_window(&window));
+            let second = scope.spawn(|| handle.create_window(&window));
+            [
+                first.join().expect("thread"),
+                second.join().expect("thread"),
+            ]
+        });
+        // One create owns the label; the other is refused, and its window is
+        // closed instead of overwriting the winner's entry.
+        let winner = results
+            .iter()
+            .find_map(|result| result.as_ref().ok().copied())
+            .expect("one winner");
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let windows = handle.windows.lock().expect("windows");
+        assert_eq!(windows.get("main"), Some(&winner));
+        drop(windows);
+        let loser = WindowId(1 - winner.0);
+        assert_eq!(backend.closed.lock().expect("closed").as_slice(), &[loser]);
     }
 
     #[test]
@@ -1132,27 +1268,15 @@ mod tests {
         })
         .join();
         assert!(windows.is_poisoned());
+        let page_tokens = Arc::new(Mutex::new(HashMap::new()));
         let handle = AppHandle {
             handle: RuntimeHandle::new(Arc::new(NoopBackend)),
             windows,
             webviews: Arc::new(Mutex::new(HashMap::new())),
-            page_tokens: Arc::new(Mutex::new(HashMap::new())),
-            webview_factory: test_factory(),
+            webview_factory: test_factory(Arc::clone(&page_tokens)),
+            page_tokens,
         };
         assert!(handle.focus("main").is_ok());
-    }
-
-    #[test]
-    fn window_labels_must_be_non_empty_and_unique() {
-        use rattlekit_config::config::WindowConfig;
-        let window = |label: &str| WindowConfig {
-            label: label.into(),
-            ..WindowConfig::default()
-        };
-
-        assert!(validate_window_labels(&[window("main"), window("settings")]).is_ok());
-        assert!(validate_window_labels(&[window("main"), window("main")]).is_err());
-        assert!(validate_window_labels(&[window("")]).is_err());
     }
 
     #[test]
@@ -1229,6 +1353,31 @@ mod tests {
         // A page without a token accepts nothing, not even an empty token.
         assert!(!token_matches(None, Some("")));
         assert!(!token_matches(None, None));
+    }
+
+    #[test]
+    fn a_label_keeps_one_page_token() {
+        let tokens = Mutex::new(HashMap::new());
+        let first = page_token_for(&tokens, "main");
+        // A webview recreated for the same label keeps the page's token.
+        assert_eq!(page_token_for(&tokens, "main"), first);
+        // Another label is another page, with its own token.
+        assert_ne!(page_token_for(&tokens, "settings"), first);
+        // A closed window's token is gone, so a reused label starts over.
+        tokens.lock().expect("tokens").remove("main");
+        assert_ne!(page_token_for(&tokens, "main"), first);
+    }
+
+    #[test]
+    fn events_reach_trusted_origins_only() {
+        let origins = vec!["rattlekit://localhost".to_string()];
+        let script = event_script("deliver()", &origins);
+        // The delivery is guarded by the page's own origin, lowercased so a
+        // case difference cannot skip the app.
+        assert!(script
+            .starts_with("if (location.origin.toLowerCase() === \"rattlekit://localhost\") {"));
+        assert!(script.ends_with("deliver() }"));
+        assert!(!script.contains("https://evil.example"));
     }
 
     #[test]

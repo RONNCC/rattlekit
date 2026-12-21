@@ -47,7 +47,10 @@
   window.rattlekit = {
     windowLabel: windowLabel,
     invoke: function (command, payload, options) {
-      var timeoutMs = options && options.timeoutMs !== undefined ? options.timeoutMs : 30000;
+      // Only a finite, non-negative number is a timeout; anything else keeps
+      // the default, so a typo cannot silently disable it (0 opts out).
+      var timeoutMs = options && typeof options.timeoutMs === "number" &&
+          isFinite(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : 30000;
       return new Promise(function (resolve, reject) {
         var id = newId();
         var timer = null;

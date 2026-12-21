@@ -165,11 +165,17 @@ impl Builder {
                 ));
             }
         }
-        // An explicit directory wins; otherwise use the capabilities
-        // generate_context! embedded, falling back to disk for dev builds.
+        // An explicit directory wins; otherwise resolve the configured
+        // capabilities, falling back to disk for dev builds.
+        //
+        // Inline capabilities are never embedded, so the embedded branch is
+        // keyed on the config having any entry, not on a non-empty table:
+        // `Acl::from_embedded` resolves inline entries itself and errors only
+        // on a reference that is missing from the table.
+        let has_capabilities = !context.config().app.security.capabilities.is_empty();
         let acl = match self.capabilities_dir {
             Some(dir) => Acl::from_config(context.config(), &dir)?,
-            None if !context.capabilities().is_empty() => {
+            None if has_capabilities => {
                 Acl::from_embedded(context.capabilities(), context.config())?
             }
             // Dev-only: a release build must carry its capabilities
@@ -330,6 +336,24 @@ mod tests {
         assert_eq!(*app.manager().state::<u32>(), 7);
         assert_eq!(*app.manager().state::<u64>(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn inline_capability_builds_without_embedded_files() {
+        // Inline capabilities are never embedded: a config holding only
+        // inline entries must still build in a release (no capabilities dir).
+        let config: Config = serde_json::from_str(
+            r#"{"productName":"t","version":"0.0.1","identifier":"com.example.t",
+                "app":{"security":{"capabilities":[
+                    {"identifier":"inline","windows":["main"],"permissions":["allow-greet"]}
+                ]}}}"#,
+        )
+        .unwrap();
+        let app = Builder::new()
+            .build(Context::new(config, ASSETS, &[]))
+            .unwrap();
+        assert!(app.acl().resolve("main", "greet"));
+        assert!(!app.acl().resolve("main", "other"));
     }
 
     #[test]

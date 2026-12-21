@@ -29,6 +29,8 @@ Dependency direction is `config -> runtime -> runtime-wry -> rattlekit -> cli`. 
 
 The workspace stays at `0.0.1` while the codebase is not working end to end. Bump to `0.1.0` once `rattlekit init && rattlekit dev` works, then follow semver.
 
+`rattlekit init` pins the generated host to `tag = "v<version>"`, so every version bump needs a matching `v<version>` tag pushed: an untagged version generates a host that cannot fetch the framework from git.
+
 ## Commit style
 
 Conventional Commits:

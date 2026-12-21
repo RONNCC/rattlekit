@@ -71,6 +71,22 @@ test("timeoutMs 0 disables the timeout", async () => {
   assert.equal(await reply, "eventually");
 });
 
+test("an invalid timeoutMs keeps the default instead of disabling it", async () => {
+  for (const timeoutMs of [NaN, -5, "soon", null]) {
+    const { rattlekit, host, sent, scheduled } = load({ captureTimers: true });
+    const reply = rattlekit.invoke("slow", null, { timeoutMs });
+    // The default is armed: with the bug the timer was silently skipped.
+    assert.equal(scheduled.length, 1, String(timeoutMs));
+    host.resolve(sent[0].id, true, "answered");
+    assert.equal(await reply, "answered", String(timeoutMs));
+  }
+  const { rattlekit, host, sent, scheduled } = load({ captureTimers: true });
+  const reply = rattlekit.invoke("slow", null, { timeoutMs: 0 });
+  assert.equal(scheduled.length, 0, "0 opts out");
+  host.resolve(sent[0].id, true, "answered");
+  await reply;
+});
+
 test("an unserializable payload rejects without posting", async () => {
   const { rattlekit, sent } = load();
   const circular = {};

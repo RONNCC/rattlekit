@@ -74,7 +74,7 @@ That split keeps the host runtime replaceable, lets the trait layer compile with
 - **Origin is the trust boundary.** The bridge is injected as an initialization script, which on macOS and Linux wry runs in the main frame only (not subframes), so any page loaded in that frame can call it. The host therefore accepts IPC only from the app's own origin (`rattlekit://localhost`) or, in development, the exact dev server origin. Anything else is dropped before dispatch.
 - **Dev URL is debug-only.** `rattlekit dev` (or `build.devUrl`) points the webview at a frontend dev server instead of the embedded assets. Only that exact origin (scheme, host, port) is trusted, and only while it is configured. `build.devUrl` must be `null` in a shipped build: the dev server is trusted as-is, so never ship a `rattlekit.json` with it set.
 - **Default-deny allowlist.** Every command must be granted by a capability.
-- **Strict CSP.** Assets are served with a Content-Security-Policy header; `security.csp` overrides the builtin policy.
+- **Strict CSP.** Assets are served with a Content-Security-Policy header; `security.csp` overrides the builtin policy. The builtin policy is `script-src 'self'`, so an inline `<script>` in an app page is blocked: put scripts in their own file. `style-src` allows inline styles.
 
 Assets are served through a custom protocol handler in `rattlekit::assets` with path traversal defense and MIME detection. A normal run has no dev HTTP server: assets go through the custom protocol. Only `rattlekit dev` with a dev URL loads over HTTP.
 

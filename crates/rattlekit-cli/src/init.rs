@@ -7,6 +7,7 @@ use crate::templates::TEMPLATES;
 
 /// Placeholder for the app name in every template file.
 const NAME: &str = "{{name}}";
+const VERSION: &str = "{{version}}";
 
 /// Write the app template tree into `path`.
 pub fn run(
@@ -32,8 +33,13 @@ pub fn run(
             fs::create_dir_all(parent)
                 .map_err(|e| format!("could not create `{}`: {e}", parent.display()))?;
         }
-        fs::write(&file, contents.replace(NAME, &name))
-            .map_err(|e| format!("could not write `{}`: {e}", file.display()))?;
+        fs::write(
+            &file,
+            contents
+                .replace(NAME, &name)
+                .replace(VERSION, env!("CARGO_PKG_VERSION")),
+        )
+        .map_err(|e| format!("could not write `{}`: {e}", file.display()))?;
     }
 
     println!("created `{name}` in {}", dir.display());
@@ -165,6 +171,10 @@ mod tests {
         let config = fs::read_to_string(dir.join("rattlekit.json")).unwrap();
         assert!(config.contains("\"productName\": \"demo\""), "{config}");
         assert!(config.contains("com.rattlekit.demo"), "{config}");
+        // The host is pinned to this CLI's release, not to moving HEAD.
+        let host = fs::read_to_string(dir.join("host/Cargo.toml")).unwrap();
+        let tag = format!("tag = \"v{}\"", env!("CARGO_PKG_VERSION"));
+        assert_eq!(host.matches(&tag).count(), 2, "{host}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

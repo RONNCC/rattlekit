@@ -83,7 +83,7 @@ pub fn set_emitter(emitter: Box<EmitterFn>) {
 }
 
 /// The current emitter, cloned out so no lock is held while it runs.
-fn emitter() -> Option<Emitter> {
+pub(crate) fn emitter() -> Option<Emitter> {
     EMITTER
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

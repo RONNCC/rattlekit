@@ -37,4 +37,3 @@ directory, so point it at the app root config as above.
 
 `rattlekit.json` references `capabilities/default.json` (`"capabilities": ["default"]`), which allows `allow-greet` for the `main` window. Anything else is denied.
 
-`core:default` is also listed there, but it grants nothing today: `listen` and `emit` are implemented in the bridge JS, not as host commands (`CORE_DEFAULT_COMMANDS` is empty).

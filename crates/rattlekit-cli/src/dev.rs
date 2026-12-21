@@ -68,12 +68,14 @@ pub fn ensure_backend(project: &Path) -> Result<(), Error> {
             Ok(())
         }
         Backend::Build => {
-            require_tool(
-                "Rattle toolchain",
-                "rattle",
-                "to build the app backend (backend/src/main.rt)",
-                RATTLE_INSTALL,
-            )?;
+            // The backend is not linked into the host in 0.0.1, so a missing
+            // Rattle toolchain is a warning: a Rust-only app still runs.
+            if which::which("rattle").is_err() {
+                eprintln!(
+                    "rattlekit: warning: backend/src/main.rt found but `rattle` is not on PATH; skipping the backend build (install: {RATTLE_INSTALL})"
+                );
+                return Ok(());
+            }
             // The host build script does not invoke rattle, so rebuild here to
             // avoid running a stale backend.
             let status = Command::new("rattle")

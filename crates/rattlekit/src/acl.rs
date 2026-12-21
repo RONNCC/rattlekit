@@ -71,6 +71,16 @@ impl Rule {
 
 pub use rattlekit_config::capability::{capability_file, capability_key};
 
+/// A reference's path relative to the capabilities dir. [`capability_file`]
+/// rejects any reference that would resolve outside it.
+fn capability_path(reference: &str) -> Result<String, Error> {
+    let file = capability_file(reference)?;
+    Ok(file
+        .strip_prefix("capabilities/")
+        .unwrap_or(&file)
+        .to_string())
+}
+
 /// Resolved allowlist.
 #[derive(Debug, Default, Clone)]
 pub struct Acl {
@@ -87,10 +97,7 @@ impl Acl {
             let rule = match entry {
                 CapabilityEntry::Inline(cap) => Rule::new(cap)?,
                 CapabilityEntry::Reference(name) => {
-                    // The normalized reference already carries `capabilities/`.
-                    let file = capability_file(name);
-                    let path =
-                        capabilities_dir.join(file.strip_prefix("capabilities/").unwrap_or(&file));
+                    let path = capabilities_dir.join(capability_path(name)?);
                     let text = std::fs::read_to_string(&path).map_err(|e| {
                         Error::capability(format!("capability {}: {e}", path.display()))
                     })?;
@@ -115,7 +122,7 @@ impl Acl {
             let rule = match entry {
                 CapabilityEntry::Inline(cap) => Rule::new(cap)?,
                 CapabilityEntry::Reference(name) => {
-                    let stem = capability_key(name);
+                    let stem = capability_key(name)?;
                     let text = embedded
                         .iter()
                         .find(|(key, _)| *key == stem)
@@ -233,21 +240,24 @@ mod tests {
         // same file name and embedded key.
         for reference in ["default", "default.json", "capabilities/default.json"] {
             assert_eq!(
-                capability_file(reference),
+                capability_file(reference).unwrap(),
                 "capabilities/default.json",
                 "{reference}"
             );
             assert_eq!(
-                capability_key(reference),
+                capability_key(reference).unwrap(),
                 "capabilities/default",
                 "{reference}"
             );
         }
         assert_eq!(
-            capability_file("nested/dir/other.json"),
+            capability_file("nested/dir/other.json").unwrap(),
             "nested/dir/other.json"
         );
-        assert_eq!(capability_key("nested/dir/other"), "nested/dir/other");
+        assert_eq!(
+            capability_key("nested/dir/other").unwrap(),
+            "nested/dir/other"
+        );
     }
 
     #[test]
@@ -290,6 +300,40 @@ mod tests {
             let embed = Acl::from_embedded(embedded, &config).unwrap();
             assert!(embed.resolve("main", "greet"), "{reference}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reference_escaping_the_capabilities_dir_is_rejected() {
+        // A secret beside the capabilities dir must never be readable.
+        let root =
+            std::env::temp_dir().join(format!("rattlekit-acl-escape-{}", std::process::id()));
+        let dir = root.join("capabilities");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"{"identifier":"secret","windows":["main"],"permissions":["allow-greet"]}"#;
+        std::fs::write(root.join("secrets.json"), text).unwrap();
+
+        for reference in ["../secrets.json", "/etc/secrets.json"] {
+            let err = Acl::from_config(&reference_config(reference), &dir).unwrap_err();
+            assert!(
+                err.to_string().contains("must resolve under capabilities/"),
+                "{reference}: {err}"
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn nested_reference_still_resolves() {
+        let dir = std::env::temp_dir().join(format!("rattlekit-acl-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let text = r#"{"identifier":"nested","windows":["main"],"permissions":["allow-greet"]}"#;
+        std::fs::write(dir.join("sub/thing.json"), text).unwrap();
+
+        let acl = Acl::from_config(&reference_config("sub/thing.json"), &dir).unwrap();
+        assert!(acl.resolve("main", "greet"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

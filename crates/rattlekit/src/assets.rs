@@ -15,8 +15,37 @@ use percent_encoding::percent_decode_str;
 /// The JavaScript bridge injected into every webview.
 pub const BRIDGE_JS: &str = include_str!("../../../assets/bridge.js");
 
+/// Directives a custom `csp` can never drop: they close off vectors the app
+/// itself never needs (`<base>` hijack, form posts, plugin content).
+pub const CSP_BASELINE: &str = "base-uri 'none'; form-action 'none'; object-src 'none'";
+
 /// Builtin strict CSP used when the app config sets no `csp`.
-pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'";
+pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; object-src 'none'";
+
+/// The policy to serve: the builtin one when unset, else the configured one
+/// with [`CSP_BASELINE`] appended. A directive the custom policy already
+/// names is left alone (browsers take the first occurrence).
+fn csp(config: &rattlekit_config::config::Config) -> Cow<'_, str> {
+    match config.app.security.csp.as_deref() {
+        None => Cow::Borrowed(DEFAULT_CSP),
+        Some(custom) => {
+            let missing: Vec<&str> = CSP_BASELINE
+                .split("; ")
+                .filter(|directive| {
+                    let name = directive.split(' ').next().unwrap_or_default();
+                    !custom
+                        .split(';')
+                        .any(|d| d.trim().split(' ').next() == Some(name))
+                })
+                .collect();
+            if missing.is_empty() {
+                Cow::Borrowed(custom)
+            } else {
+                Cow::Owned(format!("{custom}; {}", missing.join("; ")))
+            }
+        }
+    }
+}
 
 /// Canonical roots for `DevDir`, one per configured root. A single global
 /// root would be wrong as soon as a second resolver points elsewhere.
@@ -190,10 +219,9 @@ fn serve(
         body,
     };
     if html {
-        let csp = config.app.security.csp.as_deref().unwrap_or(DEFAULT_CSP);
         response
             .headers
-            .push(("Content-Security-Policy".into(), csp.into()));
+            .push(("Content-Security-Policy".into(), csp(config).into()));
     }
     response
 }
@@ -485,7 +513,29 @@ mod tests {
         );
         assert_eq!(
             header(&custom, "Content-Security-Policy"),
-            Some("default-src 'none'")
+            Some("default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
+        );
+    }
+
+    #[test]
+    fn custom_csp_keeps_the_baseline_without_duplicating_it() {
+        // A policy that narrows everything still cannot drop the baseline.
+        let handle_index = |csp: &str| {
+            handle(
+                &AssetRequest::new("GET", "localhost", "/index.html"),
+                &AssetResolver::Embedded(EMBEDDED),
+                &config(Some(csp)),
+            )
+        };
+        assert_eq!(
+            header(&handle_index("default-src *"), "Content-Security-Policy"),
+            Some("default-src *; base-uri 'none'; form-action 'none'; object-src 'none'")
+        );
+        // Directives the policy already sets are kept as written.
+        let own = "base-uri 'self'; form-action 'self'; object-src 'none'";
+        assert_eq!(
+            header(&handle_index(own), "Content-Security-Policy"),
+            Some(own)
         );
     }
 

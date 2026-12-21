@@ -173,7 +173,10 @@ pub fn run() -> Result<(), String> {
                 }
             }
         }
-        None => println!("config: none (run `rattlekit init`)"),
+        None => {
+            println!("✘ config: none (run `rattlekit init`)");
+            problems += 1;
+        }
     }
 
     if problems == 0 {

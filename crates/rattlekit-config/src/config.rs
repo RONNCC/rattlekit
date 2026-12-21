@@ -184,8 +184,20 @@ impl Config {
         if id.is_empty() || id == DEFAULT_IDENTIFIER {
             return Err(ConfigError::InvalidIdentifier(self.identifier.clone()));
         }
+        let mut labels = std::collections::HashSet::new();
         for window in &self.app.windows {
             let label = &window.label;
+            // The maps that route IPC and events are keyed by label.
+            if label.is_empty() {
+                return Err(ConfigError::InvalidWindow(
+                    "window label must not be empty".into(),
+                ));
+            }
+            if !labels.insert(label.as_str()) {
+                return Err(ConfigError::InvalidWindow(format!(
+                    "duplicate window label {label:?}"
+                )));
+            }
             if window.width == 0 || window.height == 0 {
                 return Err(ConfigError::InvalidWindow(format!(
                     "{label:?}: width and height must be greater than 0"
@@ -200,6 +212,18 @@ impl Config {
                 return Err(ConfigError::InvalidWindow(format!(
                     "{label:?}: minWidth and minHeight must be set together"
                 )));
+            }
+        }
+        // An inline capability with no windows would match nothing: the ACL
+        // rejects it too, but here the error names the config file.
+        for entry in &self.app.security.capabilities {
+            if let CapabilityEntry::Inline(cap) = entry {
+                if cap.windows.is_empty() {
+                    return Err(ConfigError::InvalidCapability(format!(
+                        "capability {:?} has no windows: add at least one window glob or \"*\"",
+                        cap.identifier
+                    )));
+                }
             }
         }
         Ok(())
@@ -288,7 +312,9 @@ mod tests {
             .unwrap()
         }
         assert!(with(r#"{"label": "main"}"#).validate().is_ok());
+        // Labels key the maps that route IPC and events: one, non-empty.
         for bad in [
+            r#"{"label": ""}"#,
             r#"{"label": "main", "width": 0}"#,
             r#"{"label": "main", "height": 0}"#,
             r#"{"label": "main", "minWidth": 0, "minHeight": 10}"#,
@@ -300,6 +326,34 @@ mod tests {
                 "{bad}"
             );
         }
+        // Two windows cannot share a label.
+        let duplicate: Config = serde_json::from_str(
+            r#"{"productName": "a", "version": "0", "identifier": "com.a.b",
+                "app": {"windows": [{"label": "main"}, {"label": "main"}]}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            duplicate.validate(),
+            Err(ConfigError::InvalidWindow(_))
+        ));
+    }
+
+    #[test]
+    fn inline_capability_needs_windows() {
+        fn with(capability: &str) -> Config {
+            serde_json::from_str(&format!(
+                r#"{{"productName": "a", "version": "0", "identifier": "com.a.b",
+                    "app": {{"security": {{"capabilities": [{capability}]}}}}}}"#
+            ))
+            .unwrap()
+        }
+        assert!(with(r#"{"identifier": "main", "windows": ["main"]}"#)
+            .validate()
+            .is_ok());
+        assert!(matches!(
+            with(r#"{"identifier": "main"}"#).validate(),
+            Err(ConfigError::InvalidCapability(_))
+        ));
     }
 
     #[test]

@@ -27,6 +27,9 @@ pub enum ConfigError {
     /// A window declaration is invalid, for example an empty or duplicate label.
     #[error("invalid window: {0}")]
     InvalidWindow(String),
+    /// A capability declaration is invalid, for example no windows.
+    #[error("invalid capability: {0}")]
+    InvalidCapability(String),
     /// A permission id does not follow the 0.0.1 grammar.
     #[error(
         "invalid permission id {0:?}: expected allow-<command>, deny-<command> or core:default"

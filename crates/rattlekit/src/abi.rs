@@ -4,6 +4,8 @@
 //! the `backend` feature. Everywhere else the same API compiles to stubs that
 //! return [`AbiError::Unsupported`], so the workspace builds without a backend.
 
+#[cfg(all(target_os = "linux", feature = "backend"))]
+use crate::error::Error;
 use std::ffi::{c_char, c_int, c_void};
 #[cfg(all(target_os = "linux", feature = "backend"))]
 use std::sync::OnceLock;

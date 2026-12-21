@@ -1,6 +1,7 @@
 //! Capability declarations an app requests.
 
 use std::fmt;
+use std::path::{Component, Path};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -37,27 +38,49 @@ pub struct Capability {
 ///
 /// The whole reference is kept, not just its file name: two capabilities in
 /// different directories must never be mistaken for each other.
-pub fn capability_file(reference: &str) -> String {
+///
+/// # Errors
+///
+/// A reference that would resolve outside `capabilities/` (an absolute path, a
+/// drive prefix or a `..` component) is rejected here, so every caller is
+/// contained. Nested names like `sub/thing.json` still pass.
+pub fn capability_file(reference: &str) -> Result<String, ConfigError> {
     let name = if reference.ends_with(".json") {
         reference.to_string()
     } else {
         format!("{reference}.json")
     };
-    if name.contains('/') {
+    let file = if name.contains('/') {
         name
     } else {
         format!("capabilities/{name}")
+    };
+    let escapes = Path::new(&file).components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    });
+    if escapes {
+        return Err(ConfigError::InvalidCapability(format!(
+            "capability {reference:?} must resolve under capabilities/"
+        )));
     }
+    Ok(file)
 }
 
 /// The key a reference is embedded under: [`capability_file`] without `.json`.
 /// The macro and the runtime both use this, so they agree by construction.
-pub fn capability_key(reference: &str) -> String {
-    let file = capability_file(reference);
-    match file.strip_suffix(".json") {
+///
+/// # Errors
+///
+/// Propagates the containment check in [`capability_file`].
+pub fn capability_key(reference: &str) -> Result<String, ConfigError> {
+    let file = capability_file(reference)?;
+    Ok(match file.strip_suffix(".json") {
         Some(key) => key.to_string(),
         None => file,
-    }
+    })
 }
 
 /// A permission id. Grammar for 0.0.1: `allow-<command>`, `deny-<command>`, `core:default`.
@@ -151,6 +174,23 @@ mod tests {
                 && err.to_string().contains("core:event:default"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn capability_file_contains_references_under_capabilities() {
+        assert_eq!(
+            capability_file("default").unwrap(),
+            "capabilities/default.json"
+        );
+        assert_eq!(capability_file("sub/thing.json").unwrap(), "sub/thing.json");
+        for reference in ["../secrets.json", "/etc/secrets.json", "sub/../../x.json"] {
+            let err = capability_file(reference).unwrap_err();
+            assert!(
+                err.to_string().contains("must resolve under capabilities/"),
+                "{reference}: {err}"
+            );
+            assert!(capability_key(reference).is_err(), "{reference}");
+        }
     }
 
     #[test]

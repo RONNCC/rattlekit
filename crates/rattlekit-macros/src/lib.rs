@@ -478,8 +478,8 @@ fn capabilities(config_path: &Path, config: &Config) -> syn::Result<TokenStream2
         // Same rule as Acl::from_config, shared from rattlekit-config: a bare
         // name is under `capabilities/`, and the whole reference is the key,
         // so `a/default.json` and `b/default.json` never collide.
-        let file = capability_file(name);
-        let key = capability_key(name);
+        let file = capability_file(name).map_err(|err| syn::Error::new(Span::call_site(), err))?;
+        let key = capability_key(name).map_err(|err| syn::Error::new(Span::call_site(), err))?;
         if !seen.insert(key.clone()) {
             return Err(syn::Error::new(
                 Span::call_site(),
@@ -695,5 +695,36 @@ mod command_tests {
     #[test]
     fn unknown_attribute_argument_is_rejected() {
         assert!(try_expand("nope = \"x\"", "fn f() -> Result<(), String> { Ok(()) }").is_err());
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[test]
+    fn capability_reference_escaping_the_capabilities_dir_is_rejected() {
+        // A secret beside the capabilities dir must never be embedded.
+        let root =
+            std::env::temp_dir().join(format!("rattlekit-macros-escape-{}", std::process::id()));
+        let dir = root.join("capabilities");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("secrets.json"), "{}").unwrap();
+        let config_path = root.join("rattlekit.json");
+        std::fs::write(
+            &config_path,
+            r#"{"productName":"t","version":"0.0.1","identifier":"com.example.t",
+                "app":{"security":{"capabilities":["../secrets.json"]}}}"#,
+        )
+        .unwrap();
+        let config = Config::from_path(&config_path).unwrap();
+
+        let err = capabilities(&config_path, &config).unwrap_err();
+        assert!(
+            err.to_string().contains("must resolve under capabilities/"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

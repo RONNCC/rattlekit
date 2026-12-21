@@ -21,8 +21,21 @@ impl Manager {
     }
 
     /// Store a value, replacing any previous value of the same type.
+    ///
+    /// A replacement is logged, as the crate logs its other problems: managing
+    /// one type twice usually means the earlier value was meant to be kept
+    /// and is now unreachable.
     pub fn add_state<T: Send + Sync + 'static>(&self, value: T) {
-        self.lock().insert(TypeId::of::<T>(), Arc::new(value));
+        if self
+            .lock()
+            .insert(TypeId::of::<T>(), Arc::new(value))
+            .is_some()
+        {
+            eprintln!(
+                "rattlekit: state of type `{}` managed again, replacing the earlier value",
+                std::any::type_name::<T>()
+            );
+        }
     }
 
     /// The state of type `T`, or `None` when nothing of that type was added.

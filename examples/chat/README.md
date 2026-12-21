@@ -17,8 +17,7 @@ short deterministic script, says so, and suggests RattleKit commands to try.
   ending with `chat:done`. The page listens with
   `window.rattlekit.listen(name, cb)` and appends the chunks.
 - **ACL.** Every command in `generate_handler!` is allow-listed in
-  `capabilities/default.json` (`allow-chat-new`, …, `core:default` for
-  listen). Anything else is denied.
+  `capabilities/default.json` (`allow-chat_new`, …). Anything else is denied.
 - **State.** Conversations live in a `static Mutex<Chat>` inside the host:
   in memory only, gone when the app closes. The first conversation is seeded
   with a welcome message; a conversation's title becomes the first user

@@ -7,7 +7,9 @@ use std::time::Duration;
 use criterion::{criterion_group, criterion_main, Criterion};
 use rattlekit::acl::Acl;
 use rattlekit::assets::{handle, AssetRequest, AssetResolver};
-use rattlekit::ipc::{handle_raw, CommandHandler, Invoke, InvokeError, InvokeResponse, WorkerPool};
+use rattlekit::ipc::{
+    handle_raw, parse_invoke, CommandHandler, Invoke, InvokeError, InvokeResponse, WorkerPool,
+};
 use rattlekit_config::config::Config;
 
 /// A UI-sized embedded asset table: index.html plus a few larger files.
@@ -97,13 +99,10 @@ fn bench_ipc(c: &mut Criterion) {
         });
     });
 
+    // Parsing only: `handle_raw` logs every malformed message, and a bench
+    // must not write millions of stderr lines.
     group.bench_function("parse malformed", |b| {
-        b.iter(|| {
-            black_box(handle_raw(
-                &handler as &dyn CommandHandler,
-                black_box("not json"),
-            ))
-        });
+        b.iter(|| black_box(parse_invoke(black_box("not json"))));
     });
     group.finish();
 }

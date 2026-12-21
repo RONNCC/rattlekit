@@ -206,6 +206,11 @@ fn raw_id(raw: &str) -> Option<u32> {
 /// `None` if it is missing or not a string.
 #[cfg_attr(not(feature = "wry"), allow(dead_code))]
 pub(crate) fn raw_token(raw: &str) -> Option<String> {
+    // Oversized messages are rejected later anyway: do not scan a huge body
+    // on the UI thread just to find the token.
+    if raw.len() > MAX_MESSAGE_BYTES {
+        return None;
+    }
     let (start, end) = top_level_value(raw, "token")?;
     let value = &raw[start..end];
     if !value.starts_with('"') {
@@ -678,14 +683,18 @@ impl Drop for PanicReply<'_> {
             return;
         }
         // Only a panic drops this while armed, so the stack is unwinding.
-        let Some(invoke) = parse_invoke(self.raw) else {
-            return;
-        };
-        let response = Err(InvokeError::Backend);
-        self.deliver.as_ref()(
-            self.window.to_string(),
-            format_response(invoke.id(), &response),
-        );
+        // A panic in here would abort the process (panic while unwinding):
+        // the reply is best effort, so a failure is swallowed.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(invoke) = parse_invoke(self.raw) else {
+                return;
+            };
+            let response = Err(InvokeError::Backend);
+            self.deliver.as_ref()(
+                self.window.to_string(),
+                format_response(invoke.id(), &response),
+            );
+        }));
     }
 }
 
@@ -788,6 +797,10 @@ fn enqueue(
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 queued_bytes.fetch_sub(bytes, AtomicOrdering::SeqCst);
+                // The job is dropped with the channel: nothing will finish it,
+                // so its running count comes back here or `wait_until_quiet`
+                // waits out its whole timeout.
+                running.fetch_sub(1, AtomicOrdering::SeqCst);
                 None
             }
         }
@@ -935,6 +948,13 @@ mod tests {
         assert_eq!(raw_token(r#"{"id":1}"#), None);
         assert_eq!(raw_token(r#"{"token":7}"#), None);
         assert_eq!(raw_token("[]"), None);
+        // Oversized: rejected without scanning the body.
+        let raw = format!(
+            r#"{{"token":"ab","payload":"{}"}}"#,
+            "x".repeat(MAX_MESSAGE_BYTES)
+        );
+        assert!(raw.len() > MAX_MESSAGE_BYTES);
+        assert_eq!(raw_token(&raw), None);
     }
 
     #[test]
@@ -1404,6 +1424,29 @@ mod tests {
             queued_bytes.load(AtomicOrdering::SeqCst),
             QUEUE_BYTE_CAPACITY
         );
+    }
+
+    #[test]
+    fn enqueue_on_a_disconnected_channel_gives_the_running_count_back() {
+        // The receiver is gone: the job is dropped, so it must not stay
+        // counted as running.
+        let (sender, receiver) = mpsc::sync_channel::<Command>(4);
+        drop(receiver);
+        let running = AtomicUsize::new(0);
+        let gate = Gate(Arc::new(Mutex::new(Stopping { stopping: false })));
+        let queued_bytes = AtomicUsize::new(0);
+        let deliver: Arc<Deliver> = Arc::new(|_: String, _: String| {});
+        enqueue(
+            &sender,
+            Box::new(|| {}),
+            Some((Some(1), "main", &deliver)),
+            &running,
+            &gate,
+            &queued_bytes,
+            0,
+        );
+        assert_eq!(running.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(queued_bytes.load(AtomicOrdering::SeqCst), 0);
     }
 
     #[test]

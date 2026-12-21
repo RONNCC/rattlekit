@@ -3,10 +3,10 @@
   "description": "Permissions the Chat demo's main window needs.",
   "windows": ["main"],
   "permissions": [
-    "allow-chat-new",
-    "allow-chat-list",
-    "allow-chat-history",
-    "allow-chat-send",
-    "allow-chat-delete"
+    "allow-chat_new",
+    "allow-chat_list",
+    "allow-chat_history",
+    "allow-chat_send",
+    "allow-chat_delete"
   ]
 }
