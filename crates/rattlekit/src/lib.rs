@@ -10,9 +10,9 @@ pub mod event;
 pub mod ipc;
 pub mod manager;
 
-pub use app::{manager, App, Context};
 #[cfg(feature = "wry")]
 pub use app::AppHandle;
+pub use app::{manager, App, Context};
 pub use builder::Builder;
 pub use error::Error;
 pub use ipc::{Invoke, InvokeError, InvokeResponse};
