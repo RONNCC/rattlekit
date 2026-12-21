@@ -6,6 +6,7 @@
 
 #[cfg(all(target_os = "linux", feature = "backend"))]
 use crate::error::Error;
+use crate::ipc::{CommandHandler, Invoke, InvokeError, InvokeResponse};
 use std::ffi::{c_char, c_int, c_void};
 #[cfg(all(target_os = "linux", feature = "backend"))]
 use std::sync::OnceLock;
@@ -86,6 +87,13 @@ static INIT: OnceLock<c_int> = OnceLock::new();
 #[cfg(all(target_os = "linux", feature = "backend"))]
 static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Serialises dispatch against shutdown. A dispatch holds the read guard for
+/// the whole backend call; shutdown takes the write guard and sets `SHUTDOWN`,
+/// so no call can enter the library while it is shutting down and none can
+/// start once the write guard is released.
+#[cfg(all(target_os = "linux", feature = "backend"))]
+static LIFECYCLE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// Host `emit` callback: copies the event and payload, then forwards to the sink.
 ///
 /// # Safety
@@ -99,6 +107,15 @@ unsafe extern "C" fn host_emit(
     payload: *const u8,
     payload_len: usize,
 ) -> c_int {
+    // `from_raw_parts` requires a slice no larger than `isize::MAX` and a
+    // non-null pointer when the length is non-zero.
+    if event_len > isize::MAX as usize
+        || payload_len > isize::MAX as usize
+        || (event_len > 0 && event.is_null())
+        || (payload_len > 0 && payload.is_null())
+    {
+        return RATTLEKIT_ERR;
+    }
     // SAFETY: the caller guarantees both pointers are valid for their lengths
     // (abi/rattlekit.h), and `from_raw_parts` is never called with a null pointer.
     let (event, payload) = unsafe {
@@ -194,6 +211,12 @@ impl Backend {
             if self.init_code != RATTLEKIT_OK {
                 return Err(AbiError::Backend(self.init_code));
             }
+            // Held across the backend call: shutdown takes the write guard
+            // before it calls into the library, so this call is either wholly
+            // before shutdown or refused below.
+            let _running = LIFECYCLE
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(AbiError::Unsupported);
             }
@@ -230,12 +253,39 @@ impl Backend {
     /// `Backend` copy) are no-ops.
     pub fn shutdown(&self) {
         #[cfg(all(target_os = "linux", feature = "backend"))]
-        if self.init_code == RATTLEKIT_OK
-            && !SHUTDOWN.swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            // SAFETY: runs after a successful init, and the swap makes this the
-            // single shutdown call the backend contract expects at exit.
-            unsafe { rattlekit_app_shutdown() }
+        if self.init_code == RATTLEKIT_OK {
+            // Wait for in-flight dispatches before closing the library.
+            let _closing = LIFECYCLE
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !SHUTDOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                // SAFETY: runs after a successful init, and the swap (under
+                // the write guard) makes this the single shutdown call the
+                // backend contract expects at exit.
+                unsafe { rattlekit_app_shutdown() }
+            }
+        }
+    }
+}
+
+impl CommandHandler for Backend {
+    /// Runs one frontend command through the C ABI and parses the JSON reply.
+    ///
+    /// The payload is serialised as JSON, passed as the ABI's `payload` bytes,
+    /// and the backend's JSON reply becomes the handler's `Ok` value. A
+    /// missing/failed backend, a non-zero ABI return code, or a reply that is
+    /// not JSON is [`InvokeError::Backend`].
+    ///
+    /// Register it with `Builder::invoke_handler(Backend::new())`; the
+    /// backend is initialised on first use of the handler (or any
+    /// [`Backend::new`]) and shut down with [`Backend::shutdown`] at exit.
+    fn handle(&self, invoke: Invoke) -> InvokeResponse {
+        let Ok(payload) = serde_json::to_vec(invoke.payload()) else {
+            return Err(InvokeError::Backend);
+        };
+        match self.dispatch(invoke.command(), &payload) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| InvokeError::Backend),
+            Err(_) => Err(InvokeError::Backend),
         }
     }
 }
@@ -367,5 +417,122 @@ mod tests {
         let backend = Backend::new();
         assert_eq!(backend.dispatch("greet", b"{}"), Err(AbiError::Unsupported));
         backend.shutdown();
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "backend")))]
+    #[test]
+    fn handler_without_a_link_is_a_backend_error() {
+        let backend = Backend::new();
+        let got = backend.handle(Invoke::new(1, "greet", serde_json::json!({"name": "x"})));
+        assert_eq!(got, Err(InvokeError::Backend));
+    }
+
+    /// Test double for `abi/rattlekit.h`, written in Rust, not Rattle. It
+    /// exists so the `backend` feature's handler and two-phase path can be
+    /// tested in this crate without the Rattle toolchain. The example
+    /// `examples/rattle-backend` links the real compiled backend instead.
+    #[cfg(all(test, target_os = "linux", feature = "backend"))]
+    mod stub {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        pub(super) static INITS: AtomicUsize = AtomicUsize::new(0);
+
+        #[no_mangle]
+        pub unsafe extern "C" fn rattlekit_app_init(host: *const RattleKitHost) -> c_int {
+            if host.is_null() {
+                return RATTLEKIT_ERR;
+            }
+            // Smells the host struct: the real backend asks it for the ABI version.
+            // SAFETY: the caller passes a valid host for the call.
+            let version =
+                unsafe { (*host).abi_version.expect("host abi_version callback")((*host).user) };
+            if version != RATTLEKIT_ABI_VERSION {
+                return RATTLEKIT_ERR;
+            }
+            INITS.fetch_add(1, Ordering::SeqCst);
+            RATTLEKIT_OK
+        }
+
+        #[no_mangle]
+        pub unsafe extern "C" fn rattlekit_app_shutdown() {}
+
+        #[no_mangle]
+        pub unsafe extern "C" fn rattlekit_dispatch(
+            command: *const c_char,
+            command_len: usize,
+            payload: *const u8,
+            payload_len: usize,
+            out: *mut u8,
+            out_cap: usize,
+            out_len: *mut usize,
+        ) -> c_int {
+            // SAFETY: the host passes valid slices for the call; a zero length
+            // may carry a dangling (non-null) pointer.
+            let command = unsafe {
+                if command_len == 0 {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(command.cast::<u8>(), command_len)
+                }
+            };
+            let payload = unsafe {
+                if payload_len == 0 {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(payload, payload_len)
+                }
+            };
+            let body: &[u8] = match (command, payload) {
+                (b"greet", b"{\"name\":\"world\"}") => b"{\"message\":\"hi world\"}",
+                (b"bad", _) => b"oops",
+                _ => return RATTLEKIT_ERR,
+            };
+            if out_len.is_null() {
+                return RATTLEKIT_ERR;
+            }
+            // SAFETY: out_len is a valid host pointer for the call.
+            unsafe {
+                *out_len = body.len();
+                if out.is_null() {
+                    return RATTLEKIT_OK;
+                }
+                if out_cap < body.len() {
+                    return RATTLEKIT_BUFFER_TOO_SMALL;
+                }
+                std::ptr::copy_nonoverlapping(body.as_ptr(), out, body.len());
+            }
+            RATTLEKIT_OK
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "backend"))]
+    #[test]
+    fn handler_serialises_the_payload_and_parses_the_json_reply() {
+        let backend = Backend::new();
+        assert_eq!(stub::INITS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let reply = backend.handle(Invoke::new(
+            1,
+            "greet",
+            serde_json::json!({"name": "world"}),
+        ));
+        assert_eq!(reply, Ok(serde_json::json!({"message": "hi world"})));
+        // A second `new` reuses the once-per-process init.
+        assert_eq!(Backend::new().init_code, RATTLEKIT_OK);
+        assert_eq!(stub::INITS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "backend"))]
+    #[test]
+    fn handler_maps_backend_failures_and_non_json_replies_to_backend() {
+        let backend = Backend::new();
+        assert_eq!(
+            backend.handle(Invoke::new(2, "fail", serde_json::json!({}))),
+            Err(InvokeError::Backend)
+        );
+        assert_eq!(
+            backend.handle(Invoke::new(3, "bad", serde_json::json!({}))),
+            Err(InvokeError::Backend)
+        );
     }
 }

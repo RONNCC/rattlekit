@@ -210,11 +210,12 @@ pub fn run() -> Result<(), String> {
         match tool_version(tool, flag) {
             Some(version) => println!("✔ {tool} {version}"),
             None => {
-                println!("✘ {tool} MISSING");
                 // `rattle` and `bazel` are optional; the Rust tools are not.
                 if tool == "cargo" || tool == "rustc" {
+                    println!("✘ {tool} MISSING");
                     problems += 1;
                 } else {
+                    println!("✘ {tool} MISSING (optional, x86-64 Linux Rattle backend)");
                     optional_missing += 1;
                 }
             }
