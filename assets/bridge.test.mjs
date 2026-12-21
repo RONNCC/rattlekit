@@ -153,3 +153,22 @@ test("the page token is sent when the host injected one, and omitted without it"
   withoutToken.host.resolve(withoutToken.sent[0].id, true, null);
   await bare;
 });
+
+test("the envelope carries the token before the payload", async () => {
+  // The host scans the envelope's keys in order for the token, so a payload
+  // after it is never walked.
+  const { rattlekit, host, sent } = load({ token: "abc123" });
+  const reply = rattlekit.invoke("greet", { big: "payload" });
+  assert.deepEqual(Object.keys(sent[0]), ["id", "token", "command", "payload"]);
+  host.resolve(sent[0].id, true, null);
+  await reply;
+});
+
+test("the injected token global is deleted once the bridge has read it", async () => {
+  const { window, rattlekit, host, sent } = load({ token: "abc123" });
+  assert.equal("__RATTLEKIT_TOKEN__" in window, false);
+  const reply = rattlekit.invoke("greet", null);
+  assert.equal(sent[0].token, "abc123");
+  host.resolve(sent[0].id, true, null);
+  await reply;
+});

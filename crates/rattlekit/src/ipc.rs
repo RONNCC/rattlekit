@@ -323,11 +323,20 @@ fn skip_value(bytes: &[u8], mut i: usize) -> Option<usize> {
 
 /// The error reply for a message the host cannot dispatch: `None` when the
 /// message names no id, since there is no promise to settle.
+///
+/// Carries a stable `code` next to the message, like every other failure
+/// (docs/IPCC.md "Error shape"): `message_too_large` for a body over
+/// [`MAX_MESSAGE_BYTES`], `invalid_request` otherwise.
 fn error_reply(raw: &str, error: &str) -> Option<String> {
     let id = raw_id(raw)?;
+    let code = if raw.len() > MAX_MESSAGE_BYTES {
+        "message_too_large"
+    } else {
+        "invalid_request"
+    };
     Some(format!(
         r#"window.__RATTLEKIT__.resolve({id}, false, JSON.parse({}))"#,
-        js_str(&serde_json::json!({ "error": error }).to_string())
+        js_str(&serde_json::json!({ "error": error, "code": code }).to_string())
     ))
 }
 
@@ -1052,7 +1061,7 @@ mod tests {
         assert_eq!(
             handle_raw(&handler, r##"{"id":4,"command":"echo","payload":#}"##).as_deref(),
             Some(
-                r#"window.__RATTLEKIT__.resolve(4, false, JSON.parse("{\"error\":\"invalid message\"}"))"#
+                r#"window.__RATTLEKIT__.resolve(4, false, JSON.parse("{\"code\":\"invalid_request\",\"error\":\"invalid message\"}"))"#
             )
         );
         assert_eq!(
@@ -1064,7 +1073,7 @@ mod tests {
             )
             .as_deref(),
             Some(
-                r#"window.__RATTLEKIT__.resolve(5, false, JSON.parse("{\"error\":\"invalid message\"}"))"#
+                r#"window.__RATTLEKIT__.resolve(5, false, JSON.parse("{\"code\":\"invalid_request\",\"error\":\"invalid message\"}"))"#
             )
         );
     }
@@ -1100,7 +1109,7 @@ mod tests {
         assert_eq!(
             dispatch(&handler, &Acl::default(), "main", &raw).as_deref(),
             Some(
-                r#"window.__RATTLEKIT__.resolve(6, false, JSON.parse("{\"error\":\"message too large\"}"))"#
+                r#"window.__RATTLEKIT__.resolve(6, false, JSON.parse("{\"code\":\"message_too_large\",\"error\":\"message too large\"}"))"#
             )
         );
 
@@ -1145,7 +1154,7 @@ mod tests {
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5))
                 .expect("no reply for an oversized message"),
-            r#"window.__RATTLEKIT__.resolve(9, false, JSON.parse("{\"error\":\"message too large\"}"))"#
+            r#"window.__RATTLEKIT__.resolve(9, false, JSON.parse("{\"code\":\"message_too_large\",\"error\":\"message too large\"}"))"#
         );
         pool.shutdown();
     }

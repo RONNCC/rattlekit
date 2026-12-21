@@ -6,7 +6,7 @@ RattleKit is a framework in the spirit of Tauri: a Rust host draws the window an
 
 > Status: **0.0.1, early work**. APIs change without notice.
 
-**[The site](https://sghose.me/rattlekit/)** · [Getting started](docs/GETTING_STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
+**[The site](https://rattlekit.sghose.me/)** · [Getting started](docs/GETTING_STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
 
 ## Why RattleKit
 

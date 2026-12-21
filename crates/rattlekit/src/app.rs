@@ -355,16 +355,13 @@ impl App {
                     .get(&message.window)
                     .cloned();
                 let sent = ipc::raw_token(&message.body);
-                if !token_matches(expected.as_deref(), sent.as_deref()) {
+                if !ipc_accepted(&message.body, expected.as_deref(), sent.as_deref()) {
                     eprintln!(
                         "rattlekit: ipc message for window {:?} without its page token dropped",
                         message.window
                     );
                     return;
                 }
-                let Some(pool) = &pool else {
-                    return;
-                };
                 if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
                     eprintln!("rattlekit: worker pool closed, ipc message dropped");
                 }
@@ -788,6 +785,14 @@ fn page_token_for(tokens: &Mutex<HashMap<String, String>>, label: &str) -> Strin
         .clone()
 }
 
+/// Whether the IPC handler takes a raw message: an oversized one always, so
+/// the pool can answer it with an error reply (`raw_token` refuses to scan
+/// it, so a token check first would drop it silently), and the rest only with
+/// a matching page token.
+fn ipc_accepted(body: &str, expected: Option<&str>, sent: Option<&str>) -> bool {
+    body.len() > ipc::MAX_MESSAGE_BYTES || token_matches(expected, sent)
+}
+
 /// Whether a message's `sent` token is the `expected` one for its page. Both
 /// must be present and equal: a missing token never matches, and a page
 /// without a token accepts nothing.
@@ -899,6 +904,27 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_oversized_message_reaches_the_pool_whatever_its_token() {
+        // `raw_token` refuses to scan an oversized body, so it yields no
+        // token: the message must still be accepted, or the pool never
+        // answers it with the oversized error reply.
+        let raw = format!(
+            r#"{{"id":1,"command":"c","payload":"{}"}}"#,
+            "x".repeat(ipc::MAX_MESSAGE_BYTES)
+        );
+        assert!(raw.len() > ipc::MAX_MESSAGE_BYTES);
+        assert_eq!(ipc::raw_token(&raw), None);
+        assert!(ipc_accepted(&raw, Some("ab"), None));
+
+        // A small message still needs the matching token.
+        let small = r#"{"id":1,"command":"c","payload":null}"#;
+        assert!(ipc_accepted(small, Some("ab"), Some("ab")));
+        assert!(!ipc_accepted(small, Some("ab"), None));
+        assert!(!ipc_accepted(small, Some("ab"), Some("cd")));
+        assert!(!ipc_accepted(small, None, Some("ab")));
+    }
+
 
     #[test]
     fn delivery_prunes_closed_webviews() {

@@ -14,8 +14,9 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use rattlekit_runtime::{
-    origin_matches, AssetRequest, DrainWork, EventProxy, IpcMessage, Runtime, RuntimeBackend,
-    RuntimeError, RuntimeHandle, WebviewAttributes, WebviewId, WindowAttributes, WindowId,
+    origin_matches, origin_of, AssetRequest, DrainWork, EventProxy, IpcMessage, Runtime,
+    RuntimeBackend, RuntimeError, RuntimeHandle, WebviewAttributes, WebviewId, WindowAttributes,
+    WindowId,
 };
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -859,9 +860,9 @@ fn create_webview(
     Ok(())
 }
 
-/// Whether `url` may be navigated to: the app's custom protocol, a blank
-/// page, or one of the extra allowed origins (the dev server). Anything
-/// else (http, https, file, data) is rejected.
+/// Whether `url` may be navigated to: the app's own origin, a blank page,
+/// or one of the extra allowed origins (the dev server). Anything else
+/// (http, https, file, data) is rejected.
 fn navigation_allowed(url: &str, schemes: &[String], allowed_origins: &[String]) -> bool {
     if url == "about:blank" {
         return true;
@@ -869,10 +870,15 @@ fn navigation_allowed(url: &str, schemes: &[String], allowed_origins: &[String])
     if origin_matches(url, allowed_origins) {
         return true;
     }
-    url.split_once(':').is_some_and(|(scheme, _)| {
-        schemes
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
+    // A custom protocol is served at `scheme://localhost` only (app.rs
+    // builds every page URL from that origin). Matching the bare scheme
+    // would let `rattlekit://evil.example/` inherit the IPC bridge.
+    let origin = origin_of(url);
+    let Some((scheme, host)) = origin.as_deref().and_then(|o| o.split_once("://")) else {
+        return false;
+    };
+    schemes.iter().any(|allowed| {
+        allowed.eq_ignore_ascii_case(scheme) && host.eq_ignore_ascii_case("localhost")
     })
 }
 
@@ -1109,6 +1115,35 @@ mod tests {
             &schemes,
             &origins
         ));
+    }
+
+    #[test]
+    fn navigation_rejects_a_foreign_host_on_the_app_scheme() {
+        let schemes = vec!["rattlekit".to_string()];
+        for url in [
+            "rattlekit://evil.example/",
+            "rattlekit://evil.example/index.html",
+            "rattlekit:foo",
+            "rattlekit://localhost.evil.example/",
+        ] {
+            assert!(
+                !navigation_allowed(url, &schemes, &[]),
+                "{url} must not navigate"
+            );
+        }
+        // The dev origin is still allowed, but only its own origin.
+        let origins = vec!["http://localhost:5173".to_string()];
+        assert!(navigation_allowed(
+            "http://localhost:5173/",
+            &schemes,
+            &origins
+        ));
+        assert!(!navigation_allowed(
+            "rattlekit://localhost:5173/",
+            &schemes,
+            &origins
+        ));
+        assert!(navigation_allowed("about:blank", &schemes, &origins));
     }
 
     #[test]

@@ -43,6 +43,11 @@
   var windowLabel =
     (window.__RATTLEKIT_WINDOW__ && window.__RATTLEKIT_WINDOW__.label) || null;
   var pageToken = window.__RATTLEKIT_TOKEN__ || null;
+  // Keep the token out of reach of page script; the local copy is what invoke
+  // reads. A non-configurable property cannot be deleted, hence the try.
+  try {
+    delete window.__RATTLEKIT_TOKEN__;
+  } catch (e) {}
 
   window.rattlekit = {
     windowLabel: windowLabel,
@@ -71,13 +76,13 @@
           }, timeoutMs);
         }
         try {
-          var envelope = {
-            id: id,
-            command: command,
-            payload: payload === undefined ? null : payload
-          };
+          // Token first: the host scans the envelope's keys in order to find
+          // it, so a payload after it is never walked.
+          var envelope = { id: id };
           // Only when the host injected one: an older host has no token.
           if (pageToken !== null) envelope.token = pageToken;
+          envelope.command = command;
+          envelope.payload = payload === undefined ? null : payload;
           var message = JSON.stringify(envelope);
           window.ipc.postMessage(message);
         } catch (e) {
