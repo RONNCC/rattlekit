@@ -249,6 +249,7 @@ impl App {
         let page_tokens: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let runtime = WryRuntime::new()?
+            .with_app_name(config.product_name.clone())
             .track_webviews(Arc::clone(&webviews))
             .track_windows(Arc::clone(&window_ids));
         let window_handle = runtime.handle();
@@ -273,6 +274,9 @@ impl App {
             .map(|origin| (*origin).to_string())
             .collect();
         allowed_origins.extend(dev_origin.iter().cloned());
+        // `app.security.openExternal`: http(s) origins a navigation may hand
+        // to the OS browser. Empty means external navigation is blocked.
+        let external_origins = config.app.security.open_external.clone();
 
         {
             // Events evaluate in the webview of their target window, and only
@@ -399,6 +403,7 @@ impl App {
                     ipc_handler: Some(ipc_handler.clone()),
                     custom_protocols: vec![protocol.clone()],
                     allowed_origins: allowed_origins.clone(),
+                    external_origins: external_origins.clone(),
                 }
             });
 
@@ -1307,6 +1312,7 @@ mod tests {
                     }),
                 }],
                 allowed_origins: Vec::new(),
+                external_origins: Vec::new(),
             },
         )
     }

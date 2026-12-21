@@ -135,6 +135,11 @@
               { "$ref": "#/definitions/capability" }
             ]
           }
+        },
+        "openExternal": {
+          "description": "http(s) origins a navigation may open in the OS browser: a bare origin such as \"https://docs.example.com\", or \"*\" for any http(s) origin. Empty (the default) blocks external navigation.",
+          "type": "array",
+          "items": { "type": "string" }
         }
       },
       "additionalProperties": false
