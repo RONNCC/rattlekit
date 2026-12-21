@@ -1,0 +1,18 @@
+[package]
+name = "bench-tauri"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+# custom-protocol is what `tauri build` turns on: serve the embedded UI.
+tauri = { version = "=2.13.1", features = ["custom-protocol"] }
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+# Same profile as ../rattlekit/Cargo.toml.
+[profile.release]
+strip = true

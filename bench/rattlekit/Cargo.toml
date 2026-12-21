@@ -1,0 +1,17 @@
+[package]
+name = "bench-rattlekit"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rattlekit = { path = "../../crates/rattlekit" }
+
+[build-dependencies]
+rattlekit-build = { path = "../../crates/rattlekit-build" }
+
+# Same profile as ../tauri/Cargo.toml.
+[profile.release]
+strip = true
