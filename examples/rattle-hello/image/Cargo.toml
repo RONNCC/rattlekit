@@ -8,6 +8,10 @@ publish = false
 name = "image"
 path = "main.rs"
 
+[features]
+default = []
+gui = ["rattlekit/wry"]
+
 [dependencies]
 rattlekit = { path = "../../../crates/rattlekit", default-features = false }
 

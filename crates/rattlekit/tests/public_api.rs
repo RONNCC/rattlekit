@@ -1,6 +1,8 @@
 //! The public API an app names from its own crate compiles as documented.
 
-use rattlekit::{Builder, WindowAction, WindowConfig};
+#[cfg(feature = "wry")]
+use rattlekit::Builder;
+use rattlekit::{WindowAction, WindowConfig};
 
 #[test]
 fn window_types_are_reexported_at_the_crate_root() {
