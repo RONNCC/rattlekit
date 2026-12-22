@@ -1,0 +1,4 @@
+build/
+image/rattle_hello.shims
+image/rattle_hello.imports
+image/Cargo.lock
