@@ -9,6 +9,7 @@ pub mod error;
 pub mod event;
 pub mod ipc;
 pub mod manager;
+pub mod rt;
 
 #[cfg(feature = "wry")]
 pub use app::AppHandle;

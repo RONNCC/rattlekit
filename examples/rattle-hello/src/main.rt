@@ -1,0 +1,98 @@
+//! Minimal Rattle UI app using RattleKit's `extern "Rust"` facade.
+//!
+//! No `unsafe`, no `#[repr(C)]`, no raw pointers, no two-phase C buffers.
+//! Every signature here is verified against `rustc` by `rattle shims`.
+
+#[rust_path = "rattlekit::rt"]
+extern "Rust" {
+    type App: Drop + Send + Sync;
+    type Command: Drop + Send + Sync;
+
+    #[rust_name = "App::new"]
+    fn app_new(title: &str) -> App;
+
+    #[rust_name = "App::set_html"]
+    fn app_set_html(app: &mut App, html: &str);
+
+    #[rust_name = "App::allow"]
+    fn app_allow(app: &mut App, command: &str);
+
+    #[rust_name = "App::push_command"]
+    fn app_push_command(app: &mut App, command: &str, payload_json: &str) -> bool;
+
+    #[rust_name = "App::next_command"]
+    fn app_next_command(app: &mut App) -> Command;
+
+    #[rust_name = "App::emit"]
+    fn app_emit(app: &mut App, event: &str, payload_json: &str);
+
+    #[rust_name = "App::last_reply_contains"]
+    fn app_last_reply_contains(app: &App, needle: &str) -> bool;
+
+    #[rust_name = "App::last_event_contains"]
+    fn app_last_event_contains(app: &App, needle: &str) -> bool;
+
+    #[rust_name = "Command::is_valid"]
+    fn cmd_is_valid(cmd: &Command) -> bool;
+
+    #[rust_name = "Command::name"]
+    fn cmd_name(cmd: &Command) -> &str;
+
+    #[rust_name = "Command::payload"]
+    fn cmd_payload(cmd: &Command) -> &str;
+
+    #[rust_name = "Command::reply"]
+    fn cmd_reply(cmd: &mut Command, json: &str) -> bool;
+
+    #[rust_name = "Command::reply_err"]
+    fn cmd_reply_err(cmd: &mut Command, message: &str);
+}
+
+#[rust_path = "std"]
+extern "Rust" {
+    #[rust_name = "cmp::PartialEq::eq"]
+    fn str_eq(left: &str, right: &str) -> bool;
+}
+
+fn main() -> u8 {
+    let mut app = app_new("Hello from Rattle");
+    app_set_html(&mut app, "<h1>Hello from Rattle</h1>");
+    app_allow(&mut app, "greet");
+
+    // Default-deny ACL: disallowed commands are refused before entering the queue.
+    if app_push_command(&mut app, "forbidden", "{}") {
+        return 1;
+    }
+
+    if !app_push_command(&mut app, "greet", "{\"name\":\"world\"}") {
+        return 2;
+    }
+
+    let mut cmd = app_next_command(&mut app);
+    if !cmd_is_valid(&cmd) {
+        return 3;
+    }
+    if !str_eq(cmd_name(&cmd), "greet") {
+        return 4;
+    }
+    let _payload = cmd_payload(&cmd);
+
+    if !cmd_reply(&mut cmd, "{\"message\":\"hello from Rattle\"}") {
+        return 5;
+    }
+    if !app_last_reply_contains(&app, "hello from Rattle") {
+        return 6;
+    }
+
+    app_emit(&mut app, "tick", "{\"n\":1}");
+    if !app_last_event_contains(&app, "tick") {
+        return 7;
+    }
+
+    let empty = app_next_command(&mut app);
+    if cmd_is_valid(&empty) {
+        return 8;
+    }
+
+    0
+}
