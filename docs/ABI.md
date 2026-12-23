@@ -1,6 +1,6 @@
 # C ABI
 
-> Status: **experimental, opt-in.** `abi::Backend` implements `ipc::CommandHandler`, so an app can register `.invoke_handler(Backend::new())` on Linux with the `backend` feature (default off). Other platforms compile a stub that returns `AbiError::Unsupported` / `InvokeError::Backend`. The default IPC path still runs Rust `CommandHandler`s. No compiled Rattle backend is bundled or CI-tested here yet: see [Building the backend](#building-the-backend) and [`examples/rattle-backend`](../examples/rattle-backend/README.md).
+> Status: **experimental, opt-in.** `abi::Backend` implements `ipc::CommandHandler`, so an app can register `.invoke_handler(Backend::new())` on Linux with the `backend` feature (default off). Other platforms compile a stub that returns `AbiError::Unsupported` / `InvokeError::Backend`. The default IPC path still runs Rust `CommandHandler`s. No compiled Rattle backend is bundled or CI-tested here yet: see [Building the backend](#building-the-backend) and [`examples/rattle-backend`](../examples/rattle-backend).
 
 The host (Rust) calls the app backend (Rattle) through the C contract in [`abi/rattlekit.h`](../abi/rattlekit.h). The Rust declarations live in `crates/rattlekit/src/abi.rs`.
 
