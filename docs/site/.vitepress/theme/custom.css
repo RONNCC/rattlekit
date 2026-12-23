@@ -1,0 +1,64 @@
+/*
+ * Docs pages wear the UI kit: tokens.css is generated from the kit
+ * (scripts/sync-ui.sh) and carries its type, spacing, shape and color
+ * variables. This file maps them onto the default theme's variables so the
+ * docs share the landing page's look.
+ */
+
+@import './tokens.css';
+
+:root {
+  --vp-font-family-base: var(--rk-font-sans);
+  --vp-font-family-mono: var(--rk-font-mono);
+
+  --vp-c-bg: var(--rk-paper);
+  --vp-c-bg-alt: var(--rk-panel);
+  --vp-c-bg-elv: var(--rk-panel);
+  --vp-c-bg-soft: var(--rk-panel);
+
+  --vp-c-text-1: var(--rk-ink);
+  --vp-c-text-2: var(--rk-ink-soft);
+  --vp-c-text-3: var(--rk-ink-soft);
+
+  --vp-c-border: var(--rk-hair);
+  --vp-c-divider: var(--rk-hair);
+
+  --vp-c-brand-1: var(--rk-accent);
+  --vp-c-brand-2: var(--rk-accent);
+  --vp-c-brand-3: var(--rk-accent);
+  --vp-c-brand-soft: color-mix(in srgb, var(--rk-accent) 14%, transparent);
+  --vp-c-brand-dimm: color-mix(in srgb, var(--rk-accent) 40%, transparent);
+
+  --vp-c-control: var(--rk-panel);
+  --vp-c-control-border: var(--rk-hair);
+
+  --vp-c-danger-1: var(--rk-danger);
+  --vp-c-danger-2: var(--rk-danger);
+  --vp-c-danger-soft: color-mix(in srgb, var(--rk-danger) 14%, transparent);
+
+  --vp-code-bg: var(--rk-panel);
+  --vp-code-color: var(--rk-ink);
+}
+
+/* The wordmark in the top bar is the landing page's serif wordmark. */
+.VPNavBarTitle .title {
+  font-family: var(--rk-font-serif);
+  font-size: 18px;
+}
+
+/* The landing page's display face: serif headings, as on the hero. */
+.vp-doc h1,
+.vp-doc h2 {
+  font-family: var(--rk-font-serif);
+  letter-spacing: -0.01em;
+}
+
+.vp-doc h1 {
+  font-weight: 600;
+}
+
+/* The search modal is an overlay over the paper page. */
+.VPSearch .backdrop,
+.VPLocalSearchBox .backdrop {
+  background: color-mix(in srgb, var(--rk-ink) 20%, transparent);
+}

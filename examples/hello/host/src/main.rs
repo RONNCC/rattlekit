@@ -9,10 +9,9 @@ struct Greeting {
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
-// `state` is injected, not read from the payload: only `name` is payload, so
-// the UI's `{ name }` object is the payload (one argument would be the bare
-// value, hence the explicit shape).
-#[rattlekit::command(payload = "object")]
+// `state` is injected, not read from the payload: only `name` is payload, and
+// object shape is the default for payload arguments.
+#[rattlekit::command]
 fn greet(state: &Manager, name: Option<String>) -> Result<serde_json::Value, String> {
     let name = name.as_deref().unwrap_or("world");
     let greeting = state.state::<Greeting>();

@@ -5,3 +5,6 @@ bazel-*
 .DS_Store
 *.dylib
 *.so
+docs/site/.vitepress/dist/
+docs/site/.vitepress/cache/
+docs/site/content/

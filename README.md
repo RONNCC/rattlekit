@@ -12,11 +12,11 @@ RattleKit is a framework in the spirit of Tauri: a Rust host draws the window an
 
 It never bundles a browser: it renders in the OS webview (WKWebView on macOS, WebKitGTK on Linux), so apps stay small and light.
 
-Measured on 2026-12-18 (details and caveats in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
+Measured in the same Linux aarch64 container with minimal equivalent apps (details and caveats in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
 
-- **2.2 MB** host binary for the Instrument example, versus 6.3 MB for a minimal Tauri 2 app and 289 MB for a minimal Electron app.
-- **11 s** clean release build of the host; Tauri 2's minimal app took 35 s, Electron's install-plus-package 44 s.
-- **Memory is parity with Tauri, not a win** (~490 MB vs ~442 MB on Linux, whole process tree): both pay for WebKit's content process. The case is size and the build.
+- **1.84 MB** stripped release binary, versus 6.36 MB for Tauri 2 and 292.44 MB for a packaged Electron app.
+- **42.0 s** clean release build (range 36.6–43.9 s, 153 crates), versus 71.1 s (69.7–76.8 s, 254 crates) for Tauri 2; Electron has no compile step and packages its prebuilt Chromium in 1.5 s.
+- **Memory is not a win on Linux:** under Xvfb, whole-process-tree PSS was 265.7 MiB (range 258.5–267.8 MiB) for RattleKit and 266.9 MiB (261.2–270.9 MiB) for Tauri 2, versus 243.3 MiB (242.2–244.7 MiB) for Electron.
 
 What that buys an app:
 

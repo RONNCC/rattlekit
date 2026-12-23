@@ -1,0 +1,172 @@
+//! Minimal Rattle UI app using RattleKit's `extern "Rust"` facade.
+//!
+//! No `unsafe`, no `#[repr(C)]`, no raw pointers, no two-phase C buffers.
+//! Every signature here is verified against `rustc` by `rattle shims`.
+//!
+//! When built with `rattlekit`'s `wry` feature (default), this opens a real
+//! OS webview window (WebKitGTK on Linux) on the main thread while a spawned
+//! Rattle thread handles IPC commands (`greet`) and emits `tick` events.
+//! When built with `--no-default-features`, it runs the headless self-check.
+
+use std::thread;
+
+#[rust_path = "rattlekit::rt"]
+extern "Rust" {
+    type App: Drop + Send + Sync;
+    type Command: Drop + Send + Sync;
+
+    #[rust_name = "App::new"]
+    fn app_new(title: &str) -> App;
+
+    #[rust_name = "App::clone_handle"]
+    fn app_clone(app: &App) -> App;
+
+    #[rust_name = "App::has_gui"]
+    fn app_has_gui() -> bool;
+
+    #[rust_name = "App::log"]
+    fn app_log(message: &str);
+
+    #[rust_name = "App::set_html"]
+    fn app_set_html(app: &mut App, html: &str);
+
+    #[rust_name = "App::set_script"]
+    fn app_set_script(app: &mut App, script: &str);
+
+    #[rust_name = "App::allow"]
+    fn app_allow(app: &mut App, command: &str);
+
+    #[rust_name = "App::push_command"]
+    fn app_push_command(app: &mut App, command: &str, payload_json: &str) -> bool;
+
+    #[rust_name = "App::wait_command"]
+    fn app_wait_command(app: &mut App) -> bool;
+
+    #[rust_name = "App::next_command"]
+    fn app_next_command(app: &mut App) -> Command;
+
+    #[rust_name = "App::run"]
+    fn app_run(app: &mut App) -> bool;
+
+    #[rust_name = "App::emit"]
+    fn app_emit(app: &mut App, event: &str, payload_json: &str);
+
+    #[rust_name = "App::last_reply_contains"]
+    fn app_last_reply_contains(app: &App, needle: &str) -> bool;
+
+    #[rust_name = "App::last_event_contains"]
+    fn app_last_event_contains(app: &App, needle: &str) -> bool;
+
+    #[rust_name = "Command::is_valid"]
+    fn cmd_is_valid(cmd: &Command) -> bool;
+
+    #[rust_name = "Command::name"]
+    fn cmd_name(cmd: &Command) -> &str;
+
+    #[rust_name = "Command::payload"]
+    fn cmd_payload(cmd: &Command) -> &str;
+
+    #[rust_name = "Command::reply"]
+    fn cmd_reply(cmd: &mut Command, json: &str) -> bool;
+
+    #[rust_name = "Command::reply_err"]
+    fn cmd_reply_err(cmd: &mut Command, message: &str);
+}
+
+#[rust_path = "std"]
+extern "Rust" {
+    #[rust_name = "cmp::PartialEq::eq"]
+    fn str_eq(left: &str, right: &str) -> bool;
+}
+
+const UI_HTML: &str = r#"<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Hello from Rattle</title>
+  <link rel="stylesheet" href="/rattlekit.css">
+</head>
+<body style="padding:2rem;font-family:system-ui,sans-serif">
+  <h1>Hello from Rattle</h1>
+  <p id="out">Waiting for command...</p>
+  <p id="ticks">Ticks: 0</p>
+  <button id="btn">Greet from Rattle</button>
+  <script src="/app.js"></script>
+</body>
+</html>"#;
+
+const UI_JS: &str = r#"const out = document.getElementById("out");
+const ticks = document.getElementById("ticks");
+const btn = document.getElementById("btn");
+let count = 0;
+window.rattlekit.listen("tick", (e) => {
+  count += 1;
+  ticks.textContent = "Ticks: " + count + " (" + JSON.stringify(e) + ")";
+});
+btn.addEventListener("click", async () => {
+  const res = await window.rattlekit.invoke("greet", { name: "Rattle UI" });
+  out.textContent = res.message;
+});
+// Auto-fire once on load so headless Xvfb runs prove live JS <-> Rattle IPC.
+btn.click();"#;
+
+fn main() -> u8 {
+    let mut app = app_new("Hello from Rattle");
+    app_set_html(&mut app, UI_HTML);
+    app_set_script(&mut app, UI_JS);
+    app_allow(&mut app, "greet");
+
+    if app_has_gui() {
+        let mut worker = app_clone(&app);
+        let handle = thread::spawn(move || {
+            while app_wait_command(&mut worker) {
+                let mut cmd = app_next_command(&mut worker);
+                if !cmd_is_valid(&cmd) {
+                    continue;
+                }
+                if str_eq(cmd_name(&cmd), "greet") {
+                    app_log("RATTLE_UI_IPC: greet received");
+                    let _ = cmd_payload(&cmd);
+                    cmd_reply(&mut cmd, "{\"message\":\"Hello from Rattle!\"}");
+                    app_emit(&mut worker, "tick", "{\"n\":1}");
+                    app_log("RATTLE_UI_IPC: replied + emitted tick");
+                } else {
+                    cmd_reply_err(&mut cmd, "unknown command");
+                }
+            }
+        });
+        let ok = app_run(&mut app);
+        let _ = handle.join();
+        return if ok { 0 } else { 1 };
+    }
+
+    // Headless self-check (`rattlekit` with `--no-default-features`).
+    if app_push_command(&mut app, "forbidden", "{}") {
+        return 1;
+    }
+    if !app_push_command(&mut app, "greet", "{\"name\":\"world\"}") {
+        return 2;
+    }
+    let mut cmd = app_next_command(&mut app);
+    if !cmd_is_valid(&cmd) {
+        return 3;
+    }
+    if !str_eq(cmd_name(&cmd), "greet") {
+        return 4;
+    }
+    if !cmd_reply(&mut cmd, "{\"message\":\"hello from Rattle\"}") {
+        return 5;
+    }
+    if !app_last_reply_contains(&app, "hello from Rattle") {
+        return 6;
+    }
+    app_emit(&mut app, "tick", "{\"n\":1}");
+    if !app_last_event_contains(&app, "tick") {
+        return 7;
+    }
+    let empty = app_next_command(&mut app);
+    if cmd_is_valid(&empty) {
+        return 8;
+    }
+    0
+}

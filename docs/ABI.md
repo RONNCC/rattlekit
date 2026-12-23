@@ -1,6 +1,6 @@
 # C ABI
 
-> Status: **experimental, and not wired into the default IPC path.** The Rust `rattlekit` runtime today runs a Rust `CommandHandler` (`ipc::CommandHandler`), not the Rattle backend. This ABI is the contract for linking one in; `crates/rattlekit/src/abi.rs` is not called from `app.rs` or `ipc.rs`. It is also **Linux-only**: the real symbols are declared only on `target_os = "linux"` with the `backend` feature (default off), and other platforms compile a stub that returns an unsupported error.
+> Status: **experimental, opt-in.** `abi::Backend` implements `ipc::CommandHandler`, so an app can register `.invoke_handler(Backend::new())` on Linux with the `backend` feature (default off). Other platforms compile a stub that returns `AbiError::Unsupported` / `InvokeError::Backend`. The default IPC path still runs Rust `CommandHandler`s. No compiled Rattle backend is bundled or CI-tested here yet: see [Building the backend](#building-the-backend) and [`examples/rattle-backend`](../examples/rattle-backend).
 
 The host (Rust) calls the app backend (Rattle) through the C contract in [`abi/rattlekit.h`](../abi/rattlekit.h). The Rust declarations live in `crates/rattlekit/src/abi.rs`.
 
@@ -54,9 +54,11 @@ Rattle's toolchain is Bazel-driven, and the backend is a **library** with no `ma
 - `rattle_exports`: exports the `#[no_mangle] extern "C"` functions (`rattlekit_app_init`, `rattlekit_dispatch`, ...) from the Rattle sources.
 - `rattle_join`: links those objects into the host executable or shared object.
 
-The Rattle side writes the C contract by hand with `extern "C"` declarations (as `backend/src/main.rt` does) and mirrors `rattlekit_host` as a `#[repr(C)]` struct. Rattle's `extern "Rust"` path is an alternative for calling Rust items directly, with `rattle shims` generating type-checked Rust shims.
+The Rattle side writes the C contract by hand with `extern "C"` declarations (as [`examples/rattle-backend/backend/src/main.rt`](../examples/rattle-backend/backend/src/main.rt) does) and mirrors `rattlekit_host` as a `#[repr(C)]` struct. Rattle's `extern "Rust"` path is an alternative for calling Rust items directly, with `rattle shims` generating type-checked Rust shims.
 
-Rattle currently targets x86-64 Linux only, which is why `abi.rs` compiles the real symbols only on `target_os = "linux"`.
+`rattle_join` always produces an unproved build (`rattle/docs/THREAT_MODEL_DETAILS.md`).
+
+Rattle currently targets **x86-64 Linux with AVX2 only** (no glibc), which is why `abi.rs` compiles the real symbols only on `target_os = "linux"`. Upstream (`anthropics/rattle`) publishes no prebuilt compiler releases; bootstrapping `build/rattle` from source takes 4–6 hours on 12 x86-64 cores with 32 GiB RAM. Until a toolchain binary is available, `examples/rattle-backend/` exercises `Backend`'s `CommandHandler` path against a clearly labelled C test stub.
 
 ## Two-phase buffer protocol
 

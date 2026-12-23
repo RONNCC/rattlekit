@@ -1,0 +1,18 @@
+[package]
+name = "rattle-hello-image"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "image"
+path = "main.rs"
+
+[features]
+default = []
+gui = ["rattlekit/wry"]
+
+[dependencies]
+rattlekit = { path = "../../../crates/rattlekit", default-features = false }
+
+[workspace]

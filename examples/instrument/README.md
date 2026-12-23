@@ -48,10 +48,10 @@ instrument/
     └── main.js
 ```
 
-The commands are written with `#[rattlekit::command(raw)]`: each takes the
-`rattlekit::ipc::Invoke` and returns an `InvokeResponse`, so it reads the
-payload itself. `generate_handler![greet, system_info, uptime, read_dir]`
-dispatches to them.
+The commands are written with `#[rattlekit::command]`: `greet`, `system_info`,
+`uptime`, and `read_dir` deserialize their JSON object payload directly and
+return `Result<serde_json::Value, String>`. `generate_handler![greet,
+system_info, uptime, read_dir]` dispatches to them.
 
 ## Run it
 

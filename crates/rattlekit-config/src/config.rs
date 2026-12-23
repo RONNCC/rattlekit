@@ -65,6 +65,10 @@ pub struct SecurityConfig {
     pub csp: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<CapabilityEntry>,
+    /// `http(s)` origins a navigation may hand to the OS browser, or `*` for
+    /// any. Empty (the default) blocks external navigation.
+    #[serde(default)]
+    pub open_external: Vec<String>,
 }
 
 /// `bundle` section. Reserved for a future packaging step: the runtime and
@@ -87,6 +91,25 @@ fn default_product_name() -> String {
 
 fn default_version() -> String {
     "0.0.0".into()
+}
+
+/// An `app.security.openExternal` entry is `*`, or an `http(s)` origin: a
+/// host with an optional port and nothing else (a trailing `/` is accepted).
+/// Userinfo, a path, a query or a fragment are rejected.
+fn valid_open_external(entry: &str) -> bool {
+    if entry == "*" {
+        return true;
+    }
+    let Ok(url) = url::Url::parse(entry) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 impl Default for BundleConfig {
@@ -226,6 +249,11 @@ impl Config {
                 }
             }
         }
+        for entry in &self.app.security.open_external {
+            if !valid_open_external(entry) {
+                return Err(ConfigError::InvalidOpenExternal(entry.to_string()));
+            }
+        }
         Ok(())
     }
 
@@ -336,6 +364,47 @@ mod tests {
             duplicate.validate(),
             Err(ConfigError::InvalidWindow(_))
         ));
+    }
+
+    #[test]
+    fn open_external_entries_are_validated() {
+        fn with(entries: &str) -> Config {
+            let open_external: serde_json::Value = serde_json::from_str(entries).unwrap();
+            serde_json::from_value(serde_json::json!({
+                "productName": "a",
+                "version": "0",
+                "identifier": "com.a.b",
+                "app": {"security": {"openExternal": open_external}},
+            }))
+            .unwrap()
+        }
+        assert!(with(r#"["*"]"#).validate().is_ok());
+        assert!(with(r#"["https://docs.example.com"]"#).validate().is_ok());
+        assert!(with(r#"["https://docs.example.com/"]"#).validate().is_ok());
+        assert!(with(r#"["http://localhost:3000"]"#).validate().is_ok());
+        assert!(with(r#"["http://[::1]:3000"]"#).validate().is_ok());
+        assert!(with("[]").validate().is_ok());
+        for bad in [
+            r#"[""]"#,
+            r#"["example.com"]"#,
+            r#"["https://example.com/docs"]"#,
+            r#"["https://example.com?q=1"]"#,
+            r#"["https://example.com#top"]"#,
+            r#"["https://user@example.com"]"#,
+            r#"["https://user:pw@example.com"]"#,
+            r#"["https://:8080"]"#,
+            r#"["ftp://example.com"]"#,
+            r#"["*example.com"]"#,
+            r#"["HTTPS://example.com:44x"]"#,
+            r#"["https://exam ple.com"]"#,
+            r#"["https://example.com\\@evil.com"]"#,
+        ] {
+            let config = with(bad);
+            assert!(
+                matches!(config.validate(), Err(ConfigError::InvalidOpenExternal(_))),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

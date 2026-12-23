@@ -1,0 +1,48 @@
+/* Generated from crates/rattlekit/ui/rattlekit.css by scripts/sync-ui.sh; do not edit. */
+:root {
+  color-scheme: light dark;
+
+  /* Type: the OS's own faces first, so an app matches its platform. */
+  --rk-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --rk-font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --rk-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --rk-size-sm: 12px;
+  --rk-size-md: 14px;
+  --rk-size-lg: 16px;
+
+  /* Space: a 4px step scale. */
+  --rk-space-1: 4px;
+  --rk-space-2: 8px;
+  --rk-space-3: 12px;
+  --rk-space-4: 16px;
+  --rk-space-5: 24px;
+  --rk-space-6: 32px;
+
+  /* Shape. */
+  --rk-radius-sm: 6px;
+  --rk-radius-md: 10px;
+  --rk-radius-lg: 14px;
+
+  /* Motion: short and eased out; honor reduced motion below. */
+  --rk-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --rk-fast: 120ms;
+  --rk-med: 200ms;
+
+  /* Color: light default, dark via prefers-color-scheme. Apps override. */
+  --rk-paper: #fbfaf7;
+  --rk-panel: #f2f0ea;
+  --rk-ink: #22201c;
+  --rk-ink-soft: #5c574e;
+  --rk-hair: #e3ded3;
+  --rk-accent: #3f5d6b;
+  --rk-danger: #a63a2b;
+}
+html.dark {
+  --rk-paper: #1c1b19;
+  --rk-panel: #262421;
+  --rk-ink: #ece8df;
+  --rk-ink-soft: #b3ada1;
+  --rk-hair: #3a3733;
+  --rk-accent: #8fb3c1;
+  --rk-danger: #e08a7b;
+}

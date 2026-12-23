@@ -1,7 +1,9 @@
 //! Environment information command.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 use rattlekit_config::Config;
 
@@ -52,8 +54,8 @@ pub fn require_tool(what: &str, exe: &str, needed: &str, install: &str) -> Resul
     ))
 }
 
-/// A `Command` that runs `script` through the platform shell.
-fn shell(script: &str) -> Command {
+/// A `Command` that runs `script` through the platform shell in `cwd`.
+fn shell(script: &str, cwd: &Path) -> Command {
     let mut cmd = if cfg!(windows) {
         let mut cmd = Command::new("cmd");
         cmd.arg("/C");
@@ -63,16 +65,16 @@ fn shell(script: &str) -> Command {
         cmd.arg("-c");
         cmd
     };
-    cmd.arg(script);
+    cmd.arg(script).current_dir(cwd);
     cmd
 }
 
 /// Run a configured hook command through the shell, if non-empty.
-pub fn run_hook(command: &str, label: &str) -> Result<(), String> {
+pub fn run_hook(command: &str, label: &str, project: &Path) -> Result<(), String> {
     if command.trim().is_empty() {
         return Ok(());
     }
-    let status = shell(command)
+    let status = shell(command, project)
         .status()
         .map_err(|e| format!("{label} failed to start `{command}`: {e}"))?;
     if status.success() {
@@ -86,51 +88,66 @@ pub fn run_hook(command: &str, label: &str) -> Result<(), String> {
 }
 
 /// Start a configured hook command in the background, if non-empty.
-/// The caller owns the child and must stop it with [`stop_hook`].
-///
-/// On unix the hook leads its own process group, so stopping it also stops
-/// the server it started (`sh -c "vite"` would otherwise orphan vite).
-pub fn spawn_hook(command: &str, label: &str) -> Result<Option<Child>, String> {
+/// The caller owns the child and must stop it with [`stop_group`].
+pub fn spawn_hook(command: &str, label: &str, project: &Path) -> Result<Option<Child>, String> {
     if command.trim().is_empty() {
         return Ok(None);
     }
-    let mut cmd = shell(command);
+    spawn_group(&mut shell(command, project))
+        .map(Some)
+        .map_err(|e| format!("{label} failed to start `{command}`: {e}"))
+}
+
+/// Spawn `cmd` leading its own process group on unix, so stopping it also
+/// stops what it started (`sh -c "vite"` would otherwise orphan vite).
+pub fn spawn_group(cmd: &mut Command) -> std::io::Result<Child> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn()
-        .map(Some)
-        .map_err(|e| format!("{label} failed to start `{command}`: {e}"))
+    // A background process group reading the terminal is stopped by SIGTTIN.
+    cmd.stdin(Stdio::null()).spawn()
 }
 
-/// Stop a hook started by [`spawn_hook`] and reap it.
-///
-/// Unix: signal the whole process group, not just the shell, so the dev
-/// server goes too. Windows has no process groups here: stop the shell only.
-pub fn stop_hook(mut hook: Child) {
+/// Stop a child started by [`spawn_group`] with everything it started, and
+/// reap it.
+pub fn stop_group(mut child: Child) {
     #[cfg(unix)]
     {
-        let group = format!("-{}", hook.id());
+        let group = format!("-{}", child.id());
         let signal = |sig: &str| {
             // The group may already be gone: its stderr is noise.
-            let _ = Command::new("kill")
+            Command::new("kill")
                 .args([sig, "--", &group])
-                .stderr(std::process::Stdio::null())
-                .status();
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
         };
-        signal("-TERM");
         // A dev server may ignore TERM: wait a moment, then force the group.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline && matches!(hook.try_wait(), Ok(None)) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        for sig in ["-TERM", "-KILL"] {
+            signal(sig);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                // Reap the leader, or its zombie keeps the group alive.
+                let _ = child.try_wait();
+                if !signal("-0") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
-        signal("-KILL");
     }
-    #[cfg(not(unix))]
-    let _ = hook.kill();
-    let _ = hook.wait();
+    #[cfg(windows)]
+    {
+        // `/T` takes the whole process tree, not only the shell.
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.wait();
 }
 
 /// One-line verdict for `rattlekit doctor`.
@@ -193,6 +210,30 @@ fn config_state(start: &Path) -> ConfigState {
     }
 }
 
+/// The webview's system libraries, as `pkg-config` sees them. Returns the
+/// number of problems and prints how to fix them.
+fn check_linux_libraries() -> usize {
+    let mut missing = 0;
+    for library in ["webkit2gtk-4.1", "gtk+-3.0"] {
+        let found = Command::new("pkg-config")
+            .args(["--exists", library])
+            .status()
+            .is_ok_and(|status| status.success());
+        if found {
+            println!("✔ {library}");
+        } else {
+            println!("✘ {library} MISSING (per pkg-config)");
+            missing += 1;
+        }
+    }
+    if missing > 0 {
+        println!(
+            "  install: sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config"
+        );
+    }
+    missing
+}
+
 /// Print the environment report.
 pub fn run() -> Result<(), String> {
     println!("OS:    {}", std::env::consts::OS);
@@ -202,7 +243,6 @@ pub fn run() -> Result<(), String> {
         ("rustc", "--version"),
         ("cargo", "--version"),
         ("rattle", "--version"),
-        ("bazel", "--version"),
     ];
     let mut problems = 0;
     let mut optional_missing = 0;
@@ -210,15 +250,20 @@ pub fn run() -> Result<(), String> {
         match tool_version(tool, flag) {
             Some(version) => println!("✔ {tool} {version}"),
             None => {
-                println!("✘ {tool} MISSING");
                 // `rattle` and `bazel` are optional; the Rust tools are not.
                 if tool == "cargo" || tool == "rustc" {
+                    println!("✘ {tool} MISSING");
                     problems += 1;
                 } else {
+                    println!("✘ {tool} MISSING (optional, x86-64 Linux Rattle backend)");
                     optional_missing += 1;
                 }
             }
         }
+    }
+
+    if cfg!(target_os = "linux") {
+        problems += check_linux_libraries();
     }
 
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -251,6 +296,22 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn hooks_run_in_the_project_root() {
+        let root = std::env::temp_dir().join(format!("rattlekit-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        run_hook("touch ran-here", "beforeBuildCommand", &root).unwrap();
+        assert!(root.join("ran-here").is_file());
+
+        let hook = spawn_hook("touch spawned-here", "beforeDevCommand", &root);
+        hook.unwrap().unwrap().wait().unwrap();
+        assert!(root.join("spawned-here").is_file());
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn finds_config_walking_up() {

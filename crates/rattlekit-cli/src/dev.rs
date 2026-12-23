@@ -2,10 +2,14 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use rattlekit_config::Config;
 
-use crate::info::{load_config, require_frontend, require_tool, spawn_hook, stop_hook};
+use crate::info::{
+    load_config, require_frontend, require_tool, spawn_group, spawn_hook, stop_group,
+};
 
 const RUST_INSTALL: &str = "https://rustup.rs";
 const RATTLE_INSTALL: &str =
@@ -63,37 +67,20 @@ pub fn ensure_backend(project: &Path) -> Result<(), Error> {
         Backend::None => Ok(()),
         Backend::Unsupported => {
             eprintln!(
-                "rattlekit: backend/src/main.rt found but the Rattle backend links on Linux only; skipping the rattle toolchain check"
+                "rattlekit: backend/src/main.rt found but the Rattle backend links on Linux only; skipping"
             );
             Ok(())
         }
         Backend::Build => {
-            // The backend is not linked into the host in 0.0.1, so a missing
-            // Rattle toolchain is a warning: a Rust-only app still runs.
             if which::which("rattle").is_err() {
                 eprintln!(
-                    "rattlekit: warning: backend/src/main.rt found but `rattle` is not on PATH; skipping the backend build (install: {RATTLE_INSTALL})"
+                    "rattlekit: warning: backend/src/main.rt found but `rattle` is not on PATH; skipping (install: {RATTLE_INSTALL})"
                 );
-                return Ok(());
+            } else {
+                eprintln!(
+                    "rattlekit: warning: backend/src/main.rt found, but automatic Rattle backend linking is not implemented yet: Rattle backends use Bazel `rattle_exports` + `rattle_join` on x86-64 Linux (see docs/ABI.md and examples/rattle-backend/)"
+                );
             }
-            // The host build script does not invoke rattle, so rebuild here to
-            // avoid running a stale backend.
-            let status = Command::new("rattle")
-                .arg("build")
-                .current_dir(&backend)
-                .status()
-                .map_err(|e| {
-                    format!(
-                        "failed to run `rattle build` in `{}`: {e}",
-                        backend.display()
-                    )
-                })?;
-            exit_like(status, "rattle build")?;
-            // The backend is built, not linked: say so instead of letting a
-            // successful build look like a running backend.
-            eprintln!(
-                "rattlekit: warning: the Rattle backend was built, but it is NOT linked into the host: the C ABI is experimental and not wired in RattleKit 0.0.1, so backend commands do not run"
-            );
             Ok(())
         }
     }
@@ -112,18 +99,35 @@ pub fn run(dev_url: Option<String>) -> Result<(), Error> {
     )?;
     ensure_backend(&project)?;
 
+    // The hook and the app run in their own process groups, so Ctrl-C,
+    // SIGTERM and SIGHUP reach only this process: it has to stop them.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let flag = interrupted.clone();
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+        .map_err(|e| format!("could not install the signal handler: {e}"))?;
+
     // A dev server hook (e.g. `vite`) never returns on its own: spawn it and
     // stop it once the app exits, on error paths too.
-    let hook = spawn_hook(&config.build.before_dev_command, "beforeDevCommand")?;
-    let result = run_app(&config_path, &config, dev_url);
+    let hook = spawn_hook(
+        &config.build.before_dev_command,
+        "beforeDevCommand",
+        &project,
+    )?;
+    let result = run_app(&config_path, &config, dev_url, &interrupted);
     if let Some(hook) = hook {
-        stop_hook(hook);
+        stop_group(hook);
     }
     result
 }
 
-/// Run the host app; the caller owns the dev hook's lifetime.
-fn run_app(config_path: &Path, config: &Config, dev_url: Option<String>) -> Result<(), Error> {
+/// Run the host app until it exits or `interrupted` is set; the caller owns
+/// the dev hook's lifetime.
+fn run_app(
+    config_path: &Path,
+    config: &Config,
+    dev_url: Option<String>,
+    interrupted: &AtomicBool,
+) -> Result<(), Error> {
     let host = config_path.parent().unwrap_or(Path::new(".")).join("host");
 
     // An empty dev url is unset: the runtime falls back to the embedded
@@ -147,7 +151,11 @@ fn run_app(config_path: &Path, config: &Config, dev_url: Option<String>) -> Resu
                 "`{url}` is not an http:// dev url\n  the dev server must be reachable over http"
             )
         })?;
-        await_http(&address, DEV_URL_TIMEOUT).map_err(|tried| {
+        let answered = await_http(&address, DEV_URL_TIMEOUT, interrupted);
+        if interrupted.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        answered.map_err(|tried| {
             format!(
                 "dev server at `{url}` did not accept connections within {}s (tried {} time(s))\n  is `build.beforeDevCommand` running, or the server started?",
                 DEV_URL_TIMEOUT.as_secs(),
@@ -156,33 +164,44 @@ fn run_app(config_path: &Path, config: &Config, dev_url: Option<String>) -> Resu
         })?;
         cmd.env("RATTLEKIT_DEV_URL", url);
     }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("failed to run `cargo run` in `{}`: {e}", host.display()))?;
-    exit_like(status, "cargo run")
+    let failed = |e| format!("failed to run `cargo run` in `{}`: {e}", host.display());
+    // `cargo run` becomes the app on unix, so its group is the app's too.
+    let mut app = spawn_group(&mut cmd).map_err(failed)?;
+    while !interrupted.load(Ordering::SeqCst) {
+        if let Some(status) = app.try_wait().map_err(failed)? {
+            return exit_like(status, "cargo run");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    stop_group(app);
+    Ok(())
 }
 
 /// How long to wait for the dev server before giving up.
 const DEV_URL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Host and port of an `http://` dev url; other schemes (or none) are `None`.
+/// `host:port` of an `http(s)://` dev url, with the scheme's default port when
+/// none is given; other schemes (or none) are `None`.
 fn http_address(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    Some(
-        authority
-            .rsplit('@')
-            .next()
-            .unwrap_or(authority)
-            .to_string(),
-    )
+    let url = url::Url::parse(url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    // An IPv6 host keeps its brackets, as socket address parsing wants.
+    Some(format!(
+        "{}:{}",
+        url.host_str()?,
+        url.port_or_known_default()?
+    ))
 }
 
-/// Poll `address` until it accepts a connection, or `timeout` passes.
-/// Returns the number of attempts on failure.
-fn await_http(address: &str, timeout: std::time::Duration) -> Result<(), usize> {
+/// Poll `address` until it accepts a connection, `timeout` passes or
+/// `interrupted` is set. Returns the number of attempts on failure.
+fn await_http(
+    address: &str,
+    timeout: std::time::Duration,
+    interrupted: &AtomicBool,
+) -> Result<(), usize> {
     use std::net::{TcpStream, ToSocketAddrs};
 
     let deadline = std::time::Instant::now() + timeout;
@@ -201,7 +220,7 @@ fn await_http(address: &str, timeout: std::time::Duration) -> Result<(), usize> 
         if connected {
             return Ok(());
         }
-        if std::time::Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline || interrupted.load(Ordering::SeqCst) {
             return Err(tried);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -259,10 +278,20 @@ mod tests {
             http_address("http://127.0.0.1:1420/app?x=1"),
             Some("127.0.0.1:1420".into())
         );
+        // No port in the url: the scheme's default.
         assert_eq!(
             http_address("https://example.com"),
-            Some("example.com".into())
+            Some("example.com:443".into())
         );
+        assert_eq!(
+            http_address("http://user@localhost/app"),
+            Some("localhost:80".into())
+        );
+        assert_eq!(
+            http_address("http://[::1]:5173/"),
+            Some("[::1]:5173".into())
+        );
+        assert_eq!(http_address("http://[::1]"), Some("[::1]:80".into()));
         assert_eq!(http_address("file:///tmp/ui"), None);
         assert_eq!(http_address("localhost:5173"), None);
     }
@@ -276,7 +305,7 @@ mod tests {
 
         let timeout = std::time::Duration::from_millis(200);
         let started = std::time::Instant::now();
-        assert!(await_http(&address, timeout).is_err());
+        assert!(await_http(&address, timeout, &AtomicBool::new(false)).is_err());
         assert!(started.elapsed() >= timeout);
     }
 
@@ -285,26 +314,24 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         assert_eq!(
-            await_http(&address, std::time::Duration::from_secs(5)),
+            await_http(
+                &address,
+                std::time::Duration::from_secs(5),
+                &AtomicBool::new(false)
+            ),
             Ok(())
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn stop_hook_kills_the_group_not_only_the_shell() {
-        use std::os::unix::process::CommandExt;
-
+    fn stop_group_kills_the_group_not_only_the_shell() {
         // `sh -c "sleep 30"` execs sleep, hiding the bug: a grandchild in the
         // same group stays even if the shell is gone, so keep one.
-        let hook = Command::new("sh")
-            .args(["-c", "sleep 30 & wait"])
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let hook = spawn_group(Command::new("sh").args(["-c", "sleep 30 & wait"])).unwrap();
         let group = hook.id().to_string();
 
-        stop_hook(hook);
+        stop_group(hook);
 
         // Nothing in the group survives: `kill -0` on the group fails.
         let probe = Command::new("kill")

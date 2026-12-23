@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>RattleKit: small desktop apps with Rust, the OS webview, and Rattle</title>
+    <title>RattleKit: small desktop apps with Rust and the OS webview</title>
     <meta
       name="description"
       content="RattleKit is a framework for desktop apps in the spirit of Tauri: a Rust host draws the window and OS webview, and your commands run in the host."
@@ -18,6 +18,7 @@
         <a href="#why">Why</a>
         <a href="#examples">Examples</a>
         <a href="#start">Start</a>
+        <a href="docs/GETTING_STARTED.html">Docs</a>
         <a href="https://github.com/RONNCC/rattlekit">GitHub</a>
       </nav>
     </header>
@@ -27,10 +28,11 @@
         <p class="eyebrow">0.0.1 &middot; early work</p>
         <h1>Desktop apps, <em>the OS's own webview</em>, your commands in Rust.</h1>
         <p class="lede">
-          RattleKit is a framework for building desktop apps with
-          <a href="https://github.com/anthropics/rattle">Rattle</a>, in the spirit of Tauri.
+          RattleKit is a framework for building small desktop apps, in the spirit of Tauri.
           A Rust host draws the window and webview; your frontend is HTML, CSS and JS;
-          commands run in the host, off the UI thread.
+          commands are Rust functions that run in the host, off the UI thread.
+          A <a href="https://github.com/anthropics/rattle">Rattle</a> backend over a C ABI
+          is experimental and not wired in yet.
         </p>
         <pre class="install"><code>cargo install --path crates/rattlekit-cli
 rattlekit init my-app &amp;&amp; cd my-app &amp;&amp; rattlekit dev</code></pre>
@@ -40,16 +42,14 @@ rattlekit init my-app &amp;&amp; cd my-app &amp;&amp; rattlekit dev</code></pre>
       <section id="why" class="why">
         <h2>Why RattleKit</h2>
         <ul class="facts">
-          <li><strong>2.2 MB</strong> host binary for the Instrument example, versus 6.3 MB for a minimal Tauri 2 app and 289 MB for Electron.</li>
-          <li><strong>11 s</strong> clean release build of the host; Tauri 2's minimal app took 35 s.</li>
+          <li><strong>No bundled browser</strong>: the OS draws the page, so the host stays a small Rust binary with your UI embedded.</li>
           <li><strong>Commands never run on the UI thread</strong>, so a slow command cannot freeze the window.</li>
           <li><strong>Default-deny capabilities</strong>: a command runs only when a capability file allows it for that window label.</li>
-          <li><strong>One envelope, both directions</strong>: <code>{id, command, payload}</code> in, <code>resolve(id, ok, payload)</code> out, over a ~90-line vanilla JS bridge.</li>
+          <li><strong>One envelope, both directions</strong>: <code>{id, command, payload}</code> in, <code>resolve(id, ok, payload)</code> out, over a ~100-line vanilla JS bridge.</li>
         </ul>
         <p class="fine">
-          Measured 2026-12-18; commands and caveats in
-          <a href="https://github.com/RONNCC/rattlekit/blob/master/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a>.
-          Memory is parity with Tauri, not a win: the case is size and build time.
+          Size, build time, startup and memory are measured, with caveats, in
+          <a href="docs/BENCHMARKS.html">Benchmarks</a>.
         </p>
       </section>
 
@@ -81,10 +81,14 @@ rattlekit init my-app &amp;&amp; cd my-app &amp;&amp; rattlekit dev</code></pre>
           <li>Check your tools any time: <code>rattlekit doctor</code>.</li>
         </ol>
         <p class="links">
-          <a href="https://github.com/RONNCC/rattlekit/blob/master/docs/GETTING_STARTED.md">Getting started</a>
-          <a href="https://github.com/RONNCC/rattlekit/blob/master/docs/ARCHITECTURE.md">Architecture</a>
-          <a href="https://github.com/RONNCC/rattlekit/blob/master/DESIGN.md">Design</a>
-          <a href="https://github.com/RONNCC/rattlekit/blob/master/CONTRIBUTING.md">Contributing</a>
+          <a href="docs/GETTING_STARTED.html">Getting started</a>
+          <a href="docs/GUIDES.html">Guides</a>
+          <a href="docs/ARCHITECTURE.html">Architecture</a>
+          <a href="docs/IPCC.html">IPC</a>
+          <a href="docs/ABI.html">C ABI</a>
+          <a href="docs/BENCHMARKS.html">Benchmarks</a>
+          <a href="DESIGN.html">Design</a>
+          <a href="CONTRIBUTING.html">Contributing</a>
         </p>
       </section>
     </main>

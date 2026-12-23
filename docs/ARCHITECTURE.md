@@ -22,7 +22,7 @@ Dependency direction, top depends on bottom:
 |-------|----------------|
 | `rattlekit-config` | Parse `rattlekit.json` (strict JSON, `$schema` allowed, unknown fields denied), capability files, resolve permissions into an allowlist |
 | `rattlekit-runtime` | Runtime-neutral traits only: `Runtime` (entry point: `new`, `handle`, `run`), `RuntimeBackend` (window/webview creation, `run_on_main_thread`, `evaluate_script`, `event_proxy`), `RuntimeHandle`, plus `WindowId`/`WebviewId` and window/webview attributes (label, title, width, height, url). No wry. |
-| `rattlekit-runtime-wry` | The tao/wry implementation: `WryRuntime` implements `Runtime`, and `WryRuntimeHandle` adds wry-specific operations. `WryRuntime::new()?.run(|handle: &RuntimeHandle| { ... })` builds windows in the callback. |
+| `rattlekit-runtime-wry` | The tao/wry implementation: `WryRuntime` implements `Runtime`, and `WryRuntimeHandle` adds wry-specific operations. `WryRuntime::new()?.run(\|handle: &RuntimeHandle\| { ... })` builds windows in the callback. |
 | `rattlekit` | App runtime: `Builder` (invoke_handler, assets), `App`, `Manager` (state), `ipc`, `acl`, `event`, `abi`, `assets`, `error` |
 | `rattlekit-macros` | `generate_context!` (reads config at compile time via `RATTLEKIT_CONFIG` or `rattlekit.json` in `CARGO_MANIFEST_DIR`, embeds assets and referenced capability files) and `generate_handler!` (dispatch closure over a command name) |
 | `rattlekit-build` | `build()` for build.rs: `cargo:rerun-if-changed` for config, capabilities and the ui dir |

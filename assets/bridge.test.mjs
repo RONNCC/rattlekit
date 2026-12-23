@@ -5,10 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { webcrypto } from "node:crypto";
 
 const source = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
-function load({ label, token, captureTimers } = {}) {
+function load({ label, token, captureTimers, frame = false } = {}) {
   const sent = [];
   const scheduled = [];
   const window = {
@@ -16,12 +17,26 @@ function load({ label, token, captureTimers } = {}) {
     __RATTLEKIT_WINDOW__: label === undefined ? undefined : { label },
     __RATTLEKIT_TOKEN__: token,
   };
+  window.top = frame ? {} : window;
   const setTimeout = captureTimers
     ? (fn) => scheduled.push(fn)
     : (fn, ms) => globalThis.setTimeout(fn, ms);
-  new Function("window", "crypto", "setTimeout", source)(window, globalThis.crypto, setTimeout);
+  new Function("window", "crypto", "setTimeout", source)(
+    window,
+    globalThis.crypto ?? webcrypto,
+    setTimeout,
+  );
   return { window, rattlekit: window.rattlekit, host: window.__RATTLEKIT__, sent, scheduled };
 }
+
+test("a subframe gets no bridge", () => {
+  // Initialization scripts run in subframes too; the embedded frame must not
+  // receive a callable bridge.
+  const sub = load({ frame: true, label: "main" });
+  assert.equal(sub.window.rattlekit, undefined);
+  assert.equal(sub.window.__RATTLEKIT__, undefined);
+  assert.equal(sub.sent.length, 0);
+});
 
 test("invoke posts the envelope and resolves on the host reply", async () => {
   const { rattlekit, host, sent } = load();
