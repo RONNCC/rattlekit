@@ -1,0 +1,72 @@
+//! {{name}}: a RattleKit app.
+//!
+//! The state lives here. `view` draws it and `update` changes it, once for each
+//! thing the user does; RattleKit redraws. This uses Rattle's Rust dialect, so
+//! there is nothing to prove: overflows panic and types drop as they do in Rust.
+
+#![dialect(Rust)]
+
+mod ui;
+
+use std::thread;
+
+struct Model {
+    count: i64,
+    name: String,
+}
+
+fn view(model: &Model) -> ui::View {
+    let mut page = ui::column();
+    ui::add(&mut page, ui::heading("{{name}}"));
+    ui::add(&mut page, ui::number(model.count));
+
+    let mut buttons = ui::row();
+    ui::add(&mut buttons, ui::button("-1", "decrement"));
+    ui::add(&mut buttons, ui::primary_button("+1", "increment"));
+    ui::add(&mut buttons, ui::button("Reset", "reset"));
+    ui::add(&mut page, buttons);
+
+    ui::add(&mut page, ui::input("name", model.name.as_str(), "Your name, then Enter", "greet"));
+    if !model.name.is_empty() {
+        let mut greeting = ui::row();
+        ui::add(&mut greeting, ui::text("Hello,"));
+        ui::add(&mut greeting, ui::text(model.name.as_str()));
+        ui::add(&mut page, greeting);
+    }
+    page
+}
+
+fn update(model: &mut Model, command: &ui::Command) {
+    if ui::is(command, "increment") {
+        model.count += 1;
+    } else if ui::is(command, "decrement") {
+        model.count -= 1;
+    } else if ui::is(command, "reset") {
+        model.count = 0;
+    } else if ui::is(command, "greet") {
+        model.name = String::from(ui::text_of(command, "name"));
+    }
+}
+
+/// Runs on its own thread, because the window needs the main one.
+fn serve(mut app: ui::App) {
+    let mut model = Model { count: 0, name: String::new() };
+    ui::render(&mut app, view(&model));
+    while ui::wait(&mut app) {
+        let command = ui::next(&mut app);
+        update(&mut model, &command);
+        ui::render(&mut app, view(&model));
+    }
+}
+
+fn main() -> u8 {
+    let mut app = ui::new_app("{{name}}");
+    ui::set_size(&mut app, 520, 420);
+    ui::shortcut(&mut app, "escape", "reset");
+
+    let worker = ui::clone_app(&app);
+    let handle = thread::spawn(move || serve(worker));
+    let ran = ui::run(&mut app);
+    handle.join();
+    if ran { 0 } else { 1 }
+}

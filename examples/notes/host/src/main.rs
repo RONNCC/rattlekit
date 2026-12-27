@@ -343,11 +343,10 @@ fn note_delete(state: &Manager, id: u64) -> Result<Value, String> {
 }
 
 fn main() -> rattlekit::Result<()> {
-    let notes = std::sync::Arc::new(Notes::new());
-    let for_setup = notes.clone();
     rattlekit::Builder::new()
-        .on_setup(move |handle, _manager| prepare(handle, for_setup.clone()))
-        .manage(notes)
+        // Managed by value: commands look the store up as `state::<Notes>()`.
+        .manage(Notes::new())
+        .on_setup(|handle, manager| prepare(handle, manager.state::<Notes>()))
         .invoke_handler(rattlekit::generate_handler![
             notes_list,
             note_get,

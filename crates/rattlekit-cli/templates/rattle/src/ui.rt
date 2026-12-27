@@ -1,0 +1,259 @@
+//! The RattleKit API, as `rattle shims` checks it against `rattlekit::rt`.
+//!
+//! `rattlekit init` writes this file. It is the whole surface an app can use;
+//! you should not need to edit it.
+
+#[rust_path = "rattlekit::rt"]
+extern "Rust" {
+    pub type App: Drop + Send + Sync;
+    pub type Command: Drop + Send + Sync;
+    pub type View: Drop + Send + Sync;
+    pub type Json: Drop + Send + Sync;
+    pub type Store: Drop + Send + Sync;
+
+    // The app.
+
+    #[rust_name = "App::new"]
+    pub fn new_app(title: &str) -> App;
+    /// A second handle for the worker thread that serves commands.
+    #[rust_name = "App::clone_handle"]
+    pub fn clone_app(app: &App) -> App;
+    #[rust_name = "App::has_gui"]
+    pub fn has_gui() -> bool;
+    #[rust_name = "App::log"]
+    pub fn log(message: &str);
+    #[rust_name = "App::title"]
+    pub fn app_title(app: &App) -> &str;
+    /// Opens the window; returns when it closes. Call on the main thread.
+    #[rust_name = "App::run"]
+    pub fn run(app: &mut App) -> bool;
+
+    // The screen.
+
+    #[rust_name = "App::render"]
+    pub fn render(app: &mut App, view: View);
+    #[rust_name = "App::view_contains"]
+    pub fn view_contains(app: &App, needle: &str) -> bool;
+    /// Lets the next render overwrite what is typed in field `name`.
+    #[rust_name = "App::reset_field"]
+    pub fn reset_field(app: &mut App, name: &str);
+    #[rust_name = "App::shortcut"]
+    pub fn shortcut(app: &mut App, keys: &str, action: &str);
+    #[rust_name = "App::toast"]
+    pub fn toast(app: &mut App, message: &str);
+    #[rust_name = "App::set_style"]
+    pub fn set_style(app: &mut App, css: &str);
+    #[rust_name = "App::set_html"]
+    pub fn set_html(app: &mut App, html: &str);
+    #[rust_name = "App::set_script"]
+    pub fn set_script(app: &mut App, script: &str);
+    #[rust_name = "App::add_asset"]
+    pub fn add_asset(app: &mut App, path: &str, contents: &[u8]);
+    #[rust_name = "App::load_assets"]
+    pub fn load_assets(app: &mut App, dir: &str) -> bool;
+
+    // The window.
+
+    #[rust_name = "App::set_size"]
+    pub fn set_size(app: &mut App, width: u32, height: u32);
+    #[rust_name = "App::set_min_size"]
+    pub fn set_min_size(app: &mut App, width: u32, height: u32);
+    #[rust_name = "App::set_resizable"]
+    pub fn set_resizable(app: &mut App, resizable: bool);
+    #[rust_name = "App::set_title"]
+    pub fn set_title(app: &mut App, title: &str);
+    #[rust_name = "App::set_fullscreen"]
+    pub fn set_fullscreen(app: &mut App, fullscreen: bool);
+    #[rust_name = "App::close"]
+    pub fn close(app: &mut App);
+    #[rust_name = "App::is_closed"]
+    pub fn is_closed(app: &App) -> bool;
+
+    // Commands and events.
+
+    /// Blocks until there is a command; `false` once the app has closed.
+    #[rust_name = "App::wait_command"]
+    pub fn wait(app: &mut App) -> bool;
+    #[rust_name = "App::next_command"]
+    pub fn next(app: &mut App) -> Command;
+    #[rust_name = "App::pending_count"]
+    pub fn pending_count(app: &App) -> usize;
+    /// Sends `action` every `millis` milliseconds.
+    #[rust_name = "App::every"]
+    pub fn every(app: &mut App, millis: u64, action: &str);
+    #[rust_name = "App::allow"]
+    pub fn allow(app: &mut App, command: &str);
+    #[rust_name = "App::push_command"]
+    pub fn push_command(app: &mut App, command: &str, payload_json: &str) -> bool;
+    #[rust_name = "App::emit"]
+    pub fn emit(app: &mut App, event: &str, payload_json: &str);
+    #[rust_name = "App::last_reply_contains"]
+    pub fn last_reply_contains(app: &App, needle: &str) -> bool;
+    #[rust_name = "App::last_event_contains"]
+    pub fn last_event_contains(app: &App, needle: &str) -> bool;
+
+    #[rust_name = "Command::is_valid"]
+    pub fn is_valid(command: &Command) -> bool;
+    #[rust_name = "Command::is"]
+    pub fn is(command: &Command, name: &str) -> bool;
+    #[rust_name = "Command::name"]
+    pub fn command_name(command: &Command) -> &str;
+    #[rust_name = "Command::payload"]
+    pub fn payload(command: &Command) -> &str;
+    #[rust_name = "Command::value"]
+    pub fn value_of(command: &Command) -> &str;
+    #[rust_name = "Command::text"]
+    pub fn text_of<'a>(command: &'a Command, key: &str) -> &'a str;
+    #[rust_name = "Command::int"]
+    pub fn int_of(command: &Command, key: &str, default: i64) -> i64;
+    #[rust_name = "Command::float"]
+    pub fn float_of(command: &Command, key: &str, default: f64) -> f64;
+    #[rust_name = "Command::flag"]
+    pub fn flag_of(command: &Command, key: &str) -> bool;
+    #[rust_name = "Command::data"]
+    pub fn data_of(command: &Command) -> Json;
+    #[rust_name = "Command::reply"]
+    pub fn reply(command: &mut Command, json: &str) -> bool;
+    #[rust_name = "Command::reply_json"]
+    pub fn reply_json(command: &mut Command, json: &Json);
+    #[rust_name = "Command::reply_text"]
+    pub fn reply_text(command: &mut Command, text: &str);
+    #[rust_name = "Command::reply_err"]
+    pub fn reply_err(command: &mut Command, message: &str);
+
+    // Widgets.
+
+    #[rust_name = "View::column"]
+    pub fn column() -> View;
+    #[rust_name = "View::row"]
+    pub fn row() -> View;
+    #[rust_name = "View::card"]
+    pub fn card() -> View;
+    #[rust_name = "View::grid"]
+    pub fn grid(columns: u32) -> View;
+    #[rust_name = "View::modal"]
+    pub fn modal(title: &str) -> View;
+    #[rust_name = "View::spacer"]
+    pub fn spacer() -> View;
+    #[rust_name = "View::divider"]
+    pub fn divider() -> View;
+    #[rust_name = "View::heading"]
+    pub fn heading(text: &str) -> View;
+    #[rust_name = "View::subheading"]
+    pub fn subheading(text: &str) -> View;
+    #[rust_name = "View::text"]
+    pub fn text(text: &str) -> View;
+    #[rust_name = "View::muted"]
+    pub fn muted(text: &str) -> View;
+    #[rust_name = "View::number"]
+    pub fn number(value: i64) -> View;
+    #[rust_name = "View::counted"]
+    pub fn counted(value: i64, label: &str) -> View;
+    #[rust_name = "View::code"]
+    pub fn code(text: &str) -> View;
+    #[rust_name = "View::badge"]
+    pub fn badge(text: &str) -> View;
+    #[rust_name = "View::image"]
+    pub fn image(source: &str, alt: &str) -> View;
+    #[rust_name = "View::button"]
+    pub fn button(label: &str, action: &str) -> View;
+    #[rust_name = "View::primary_button"]
+    pub fn primary_button(label: &str, action: &str) -> View;
+    #[rust_name = "View::danger_button"]
+    pub fn danger_button(label: &str, action: &str) -> View;
+    #[rust_name = "View::tab"]
+    pub fn tab(label: &str, action: &str, selected: bool) -> View;
+    #[rust_name = "View::input"]
+    pub fn input(name: &str, value: &str, placeholder: &str, action: &str) -> View;
+    #[rust_name = "View::password"]
+    pub fn password(name: &str, placeholder: &str, action: &str) -> View;
+    #[rust_name = "View::textarea"]
+    pub fn textarea(name: &str, value: &str, action: &str) -> View;
+    #[rust_name = "View::checkbox"]
+    pub fn checkbox(name: &str, label: &str, checked: bool, action: &str) -> View;
+    #[rust_name = "View::select"]
+    pub fn select(name: &str, action: &str) -> View;
+    #[rust_name = "View::add_option"]
+    pub fn add_option(select: &mut View, value: &str, label: &str, selected: bool);
+    #[rust_name = "View::slider"]
+    pub fn slider(name: &str, min: i64, max: i64, value: i64, action: &str) -> View;
+    #[rust_name = "View::progress"]
+    pub fn progress(value: u64, max: u64) -> View;
+    #[rust_name = "View::table"]
+    pub fn table() -> View;
+    #[rust_name = "View::table_row"]
+    pub fn table_row() -> View;
+    #[rust_name = "View::heading_cell"]
+    pub fn heading_cell(text: &str) -> View;
+    #[rust_name = "View::cell"]
+    pub fn cell(text: &str) -> View;
+
+    #[rust_name = "View::add"]
+    pub fn add(parent: &mut View, child: View);
+    #[rust_name = "View::class"]
+    pub fn class(view: &mut View, class: &str);
+    #[rust_name = "View::key"]
+    pub fn key(view: &mut View, key: &str);
+    #[rust_name = "View::key_number"]
+    pub fn key_number(view: &mut View, key: i64);
+    #[rust_name = "View::value"]
+    pub fn set_value(view: &mut View, value: &str);
+    #[rust_name = "View::value_number"]
+    pub fn set_value_number(view: &mut View, value: i64);
+    #[rust_name = "View::disable"]
+    pub fn disable(view: &mut View);
+
+    // JSON.
+
+    #[rust_name = "Json::object"]
+    pub fn json_object() -> Json;
+    #[rust_name = "Json::array"]
+    pub fn json_array() -> Json;
+    #[rust_name = "Json::parse"]
+    pub fn json_parse(text: &str) -> Json;
+    #[rust_name = "Json::set_text"]
+    pub fn json_set_text(json: &mut Json, key: &str, value: &str);
+    #[rust_name = "Json::set_int"]
+    pub fn json_set_int(json: &mut Json, key: &str, value: i64);
+    #[rust_name = "Json::set_flag"]
+    pub fn json_set_flag(json: &mut Json, key: &str, value: bool);
+    #[rust_name = "Json::set_json"]
+    pub fn json_set(json: &mut Json, key: &str, value: Json);
+    #[rust_name = "Json::push_text"]
+    pub fn json_push_text(json: &mut Json, value: &str);
+    #[rust_name = "Json::push_int"]
+    pub fn json_push_int(json: &mut Json, value: i64);
+    #[rust_name = "Json::push_json"]
+    pub fn json_push(json: &mut Json, value: Json);
+    #[rust_name = "Json::text"]
+    pub fn json_text<'a>(json: &'a Json, key: &str) -> &'a str;
+    #[rust_name = "Json::int"]
+    pub fn json_int(json: &Json, key: &str, default: i64) -> i64;
+    #[rust_name = "Json::flag"]
+    pub fn json_flag(json: &Json, key: &str) -> bool;
+    #[rust_name = "Json::len"]
+    pub fn json_len(json: &Json) -> usize;
+    #[rust_name = "Json::item"]
+    pub fn json_item(json: &Json, index: usize) -> Json;
+
+    // Saved data.
+
+    #[rust_name = "Store::open"]
+    pub fn open_store(app_id: &str) -> Store;
+    #[rust_name = "Store::get"]
+    pub fn store_get<'a>(store: &'a Store, key: &str) -> &'a str;
+    #[rust_name = "Store::has"]
+    pub fn store_has(store: &Store, key: &str) -> bool;
+    #[rust_name = "Store::set"]
+    pub fn store_set(store: &mut Store, key: &str, value: &str) -> bool;
+    #[rust_name = "Store::get_int"]
+    pub fn store_get_int(store: &Store, key: &str, default: i64) -> i64;
+    #[rust_name = "Store::set_int"]
+    pub fn store_set_int(store: &mut Store, key: &str, value: i64) -> bool;
+    #[rust_name = "Store::get_json"]
+    pub fn store_get_json(store: &Store, key: &str) -> Json;
+    #[rust_name = "Store::set_json"]
+    pub fn store_set_json(store: &mut Store, key: &str, value: &Json) -> bool;
+    #[rust_name = "Store::remove"]
+    pub fn store_remove(store: &mut Store, key: &str) -> bool;
+}

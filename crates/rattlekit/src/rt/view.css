@@ -1,0 +1,42 @@
+/* Widgets drawn by rattlekit::rt::View, on top of the UI kit's tokens. */
+
+#rk-root { display: block; }
+.rk-column { display: flex; flex-direction: column; gap: var(--rk-space-3); }
+.rk-row { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--rk-space-3); }
+.rk-grid { display: grid; gap: var(--rk-space-3); grid-template-columns: repeat(var(--rk-cols, 2), minmax(0, 1fr)); }
+.rk-spacer { flex: 1; }
+.rk-card { display: flex; flex-direction: column; gap: var(--rk-space-3); padding: var(--rk-space-4); border: 1px solid var(--rk-hair); border-radius: var(--rk-radius-md); background: var(--rk-panel); }
+#rk-root p, #rk-root h1, #rk-root h2, #rk-root pre { margin: 0; }
+#rk-root h2 { font: 600 var(--rk-size-lg) / 1.3 var(--rk-font-serif); }
+#rk-root pre { font-family: var(--rk-font-mono); white-space: pre-wrap; }
+.rk-muted { color: var(--rk-ink-soft); }
+.rk-number { font: 600 40px / 1.1 var(--rk-font-serif); font-variant-numeric: tabular-nums; }
+.rk-badge { display: inline-block; padding: 0 var(--rk-space-2); border: 1px solid var(--rk-hair); border-radius: 999px; font-size: var(--rk-size-sm); color: var(--rk-ink-soft); }
+.rk-check { display: inline-flex; align-items: center; gap: var(--rk-space-2); }
+#rk-root .rk-row > input[type="text"], #rk-root .rk-row > input[type="password"] { flex: 1; min-width: 10em; }
+
+#rk-root input:not([type="checkbox"]):not([type="range"]), #rk-root textarea, #rk-root select {
+  padding: var(--rk-space-2) var(--rk-space-3);
+  border: 1px solid var(--rk-hair);
+  border-radius: var(--rk-radius-sm);
+  background: var(--rk-paper);
+  color: var(--rk-ink);
+  font: inherit;
+}
+#rk-root textarea { min-height: 6em; resize: vertical; }
+#rk-root input, #rk-root textarea, #rk-root select, #rk-root progress, #rk-root input[type="checkbox"] { accent-color: var(--rk-accent); }
+
+.rk-primary { background: var(--rk-ink) !important; color: var(--rk-paper) !important; }
+.rk-danger { border-color: var(--rk-danger) !important; color: var(--rk-danger) !important; }
+.rk-danger:hover { background: var(--rk-danger) !important; color: var(--rk-paper) !important; }
+#rk-root button:disabled { opacity: 0.45; cursor: default; pointer-events: none; }
+.rk-tab { border-color: transparent !important; }
+.rk-tab[aria-selected="true"] { border-color: var(--rk-ink) !important; }
+
+#rk-root table { border-collapse: collapse; width: 100%; }
+#rk-root th, #rk-root td { padding: var(--rk-space-2) var(--rk-space-3); border-bottom: 1px solid var(--rk-hair); text-align: left; }
+
+/* A dialog: the box, with its own backdrop drawn as a very wide shadow. */
+.rk-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10; display: flex; flex-direction: column; gap: var(--rk-space-3); min-width: 280px; max-width: 80vw; max-height: 80vh; overflow: auto; padding: var(--rk-space-5); border-radius: var(--rk-radius-lg); background: var(--rk-paper); box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%); }
+
+.rk-toast { position: fixed; bottom: var(--rk-space-5); left: 50%; transform: translateX(-50%); z-index: 20; padding: var(--rk-space-2) var(--rk-space-4); border-radius: var(--rk-radius-md); background: var(--rk-ink); color: var(--rk-paper); }

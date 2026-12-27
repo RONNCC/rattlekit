@@ -26,13 +26,12 @@
     <main id="top">
       <section class="hero">
         <p class="eyebrow">0.0.1 &middot; early work</p>
-        <h1>Desktop apps, <em>the OS's own webview</em>, your commands in Rust.</h1>
+        <h1>Desktop apps written in <em>Rattle</em>, in the OS's own webview.</h1>
         <p class="lede">
           RattleKit is a framework for building small desktop apps, in the spirit of Tauri.
-          A Rust host draws the window and webview; your frontend is HTML, CSS and JS;
-          commands are Rust functions that run in the host, off the UI thread.
-          A <a href="https://github.com/anthropics/rattle">Rattle</a> backend over a C ABI
-          is experimental and not wired in yet.
+          State and logic live in <a href="https://github.com/anthropics/rattle">Rattle</a>, the screen
+          is built from widgets, and a Rust library draws the window. Rattle runs on x86-64 Linux;
+          Rust apps with an HTML frontend run on macOS and Windows too.
         </p>
         <pre class="install"><code>cargo install --path crates/rattlekit-cli
 rattlekit init my-app &amp;&amp; cd my-app &amp;&amp; rattlekit dev</code></pre>
@@ -76,7 +75,7 @@ rattlekit init my-app &amp;&amp; cd my-app &amp;&amp; rattlekit dev</code></pre>
         <h2>Start</h2>
         <ol>
           <li>Install the CLI: <code>cargo install --path crates/rattlekit-cli</code>.</li>
-          <li>Create an app: <code>rattlekit init my-app</code>.</li>
+          <li>Create an app: <code>rattlekit init my-app</code> (Rattle), or add <code>--rust</code>.</li>
           <li>Run it: <code>cd my-app &amp;&amp; rattlekit dev</code>.</li>
           <li>Check your tools any time: <code>rattlekit doctor</code>.</li>
         </ol>

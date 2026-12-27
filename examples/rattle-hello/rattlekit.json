@@ -1,0 +1,6 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/master/schema/rattlekit.schema.json",
+  "productName": "rattle-hello",
+  "version": "0.0.1",
+  "identifier": "com.example.rattle-hello"
+}

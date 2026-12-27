@@ -13,6 +13,11 @@ const RUST_INSTALL: &str = "https://rustup.rs";
 pub fn run() -> Result<(), Error> {
     let (config_path, config) = load_config()?;
     let project = config_path.parent().unwrap_or(Path::new("."));
+    if crate::rattle::is_project(project) {
+        let binary = crate::rattle::build(project, &config)?;
+        println!("built {}", binary.display());
+        return Ok(());
+    }
     let host = project.join("host");
 
     require_tool(

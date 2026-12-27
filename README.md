@@ -2,11 +2,11 @@
 
 Build small desktop apps with Rust, the OS's own webview, and [Rattle](https://github.com/anthropics/rattle).
 
-RattleKit is a framework in the spirit of Tauri: a Rust host draws the window and webview, your interface is plain HTML, CSS and JS, and your commands run in the host. Today commands are a Rust `CommandHandler`; linking a Rattle backend over the C ABI is Linux-only and experimental.
+RattleKit is a framework in the spirit of Tauri. You write the app in Rattle: state, screen and logic, with built-in widgets and no HTML or JavaScript. A Rust library underneath draws the window and the OS webview. See [Writing apps in Rattle](docs/RATTLE.md). The same runtime also takes Rust apps with an HTML frontend.
 
 > Status: **0.0.1, early work**. APIs change without notice.
 
-**[The site](https://ronncc.github.io/rattlekit/)** · [Getting started](docs/GETTING_STARTED.md) · [Guides](docs/GUIDES.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
+**[The site](https://ronncc.github.io/rattlekit/)** · [Writing apps in Rattle](docs/RATTLE.md) · [Getting started](docs/GETTING_STARTED.md) · [Guides](docs/GUIDES.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
 
 ## Why RattleKit
 
@@ -32,23 +32,23 @@ What that buys an app:
 cargo install --path crates/rattlekit-cli
 rattlekit init my-app
 cd my-app
+export RATTLE_STAGE=/path/to/rattle/rattle/build/stage2
 rattlekit dev
 ```
 
-`rattlekit doctor` checks the tools on your machine.
+Rattle runs on x86-64 Linux only and its compiler is [built from source](docs/RATTLE.md#the-toolchain). On macOS or Windows, `rattlekit init --rust` writes a Rust app instead. `rattlekit doctor` checks the tools on your machine.
 
 ## How an app is laid out
 
 ```
 my-app/
-├── ui/              HTML/CSS/JS frontend (and the shared UI kit)
-├── backend/         Rattle source (not linked yet: the ABI is experimental)
-├── capabilities/    what the webview may call
-├── rattlekit.json   framework config
-└── host/            Rust binary that registers commands and opens the window
+├── src/main.rt      your app: state, view, update
+├── src/ui.rt        the RattleKit API
+├── image/           the Rust half that gets linked in
+└── rattlekit.json   name and identifier
 ```
 
-`rattlekit init` writes that tree. Frontend code calls host commands with `invoke("greet", { name })`; the host replies with JSON and may push events back.
+A Rust app (`--rust`) has `ui/`, `capabilities/` and `host/` instead. Its frontend calls host commands with `invoke("greet", { name })`; the host replies with JSON and may push events back.
 
 ## The request path
 
@@ -68,6 +68,8 @@ Real apps on the 0.0.1 runtime, each with its own design system:
 
 | Example | Shows |
 |---|---|
+| [`examples/rattle-todo`](examples/rattle-todo) | **Rattle.** Widgets, lists, saved data, a shortcut, a dialog · [README](examples/rattle-todo/README.md) |
+| [`examples/rattle-hello`](examples/rattle-hello) | **Rattle** answering its own HTML page · [README](examples/rattle-hello/README.md) |
 | [`examples/hello`](examples/hello) | The smallest app: one command, one event |
 | [`examples/instrument`](examples/instrument) | Live events, system info, uptime, sandboxed directory reads · [README](examples/instrument/README.md) |
 | [`examples/chat`](examples/chat) | Conversation CRUD, streaming replies over events |
@@ -84,8 +86,8 @@ Real apps on the 0.0.1 runtime, each with its own design system:
 
 | OS | Webview | 0.0.1 |
 |----|---------|-------|
-| macOS | WKWebView | supported (Rust host); Rattle backend linking is Linux-only for now |
-| Linux | WebKitGTK 4.1 | build-supported; window startup measured under Xvfb |
+| macOS | WKWebView | Rust apps only: Rattle does not run here |
+| Linux | WebKitGTK 4.1 | Rattle apps (x86-64) and Rust apps; tested under Xvfb |
 | Windows | WebView2 | untested |
 
 The webview comes from the OS; RattleKit never bundles a browser.
@@ -102,6 +104,7 @@ The webview comes from the OS; RattleKit never bundles a browser.
 | `crates/rattlekit-build` | build-script helper |
 | `crates/rattlekit-cli` | The `rattlekit` command |
 | `abi/rattlekit.h` | The C ABI between host and Rattle backend |
+| `crates/rattlekit/src/rt` | The API Rattle apps are written against |
 | `ui/rattlekit.css` | The shared UI kit |
 | `docs/site` | The site published to GitHub Pages |
 

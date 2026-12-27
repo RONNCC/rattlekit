@@ -113,3 +113,33 @@ jobs:
         with:
           path: rattle-upstream/rattle/build/stage2
           key: rattle-stage2-v1-${{ env.RATTLE_REV }}
+
+  # The Rattle apps themselves: the examples and a freshly written one, built
+  # by the CLI with that compiler and driven in a real window.
+  apps:
+    needs: stage2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore the compiler
+        uses: actions/cache/restore@v4
+        with:
+          path: rattle-upstream/rattle/build/stage2
+          key: rattle-stage2-v1-${{ env.RATTLE_REV }}
+          fail-on-cache-miss: true
+      - name: Install webview system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config xvfb xdotool imagemagick
+      - name: Install the CLI
+        run: cargo install --path crates/rattlekit-cli
+      - name: Build and drive the Rattle apps
+        run: RATTLE_STAGE="$PWD/rattle-upstream/rattle/build/stage2" xvfb-run -a -s "-screen 0 1280x800x24" scripts/rattle-smoke.sh shots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rattle-screenshots
+          path: shots

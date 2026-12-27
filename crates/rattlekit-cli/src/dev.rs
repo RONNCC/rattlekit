@@ -90,6 +90,12 @@ pub fn ensure_backend(project: &Path) -> Result<(), Error> {
 pub fn run(dev_url: Option<String>) -> Result<(), Error> {
     let (config_path, config) = load_config()?;
     let project = config_path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    if crate::rattle::is_project(&project) {
+        if dev_url.is_some() {
+            eprintln!("rattlekit: warning: --dev-url has no effect on a Rattle app");
+        }
+        return crate::rattle::dev(&project, &config);
+    }
 
     require_tool(
         "Rust toolchain",

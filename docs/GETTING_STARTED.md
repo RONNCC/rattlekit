@@ -2,7 +2,7 @@
 
 ## Install
 
-Requires a Rust toolchain. The Rattle toolchain is optional: it is only used to build a Rattle `backend/` on Linux, and that backend is not linked into the host in 0.0.1.
+Requires a Rust toolchain.
 
 ```sh
 git clone https://github.com/RONNCC/rattlekit
@@ -10,14 +10,20 @@ cd rattlekit
 cargo install --path crates/rattlekit-cli
 ```
 
-## Create an app
+## Rattle apps
+
+`rattlekit init my-app` writes a Rattle app. Building it needs the Rattle compiler, x86-64 Linux only: see [Writing apps in Rattle](RATTLE.md).
+
+The rest of this page is about **Rust apps**, which run on macOS, Linux and Windows.
+
+## Create a Rust app
 
 ```sh
-rattlekit init my-app
+rattlekit init my-app --rust
 cd my-app
 ```
 
-`rattlekit init [path]` writes the project template: `rattlekit.json`, `capabilities/default.json`, a `ui/` frontend, a Rattle `backend/`, and a Rust `host/` binary.
+This writes `rattlekit.json`, `capabilities/default.json`, a `ui/` frontend and a Rust `host/` binary.
 
 ## Develop
 
@@ -25,7 +31,7 @@ cd my-app
 rattlekit dev
 ```
 
-Builds the host, then opens the app window. The CLI shells out to `cargo`, and to `rattle` only when there is a Rattle backend to build (`backend/src/main.rt`, Linux only). The backend is built, not linked: the C ABI is experimental and not wired into the IPC path in 0.0.1, so only Rust commands run.
+Builds the host, then opens the app window.
 
 Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattlekit.json` at it, or pass `rattlekit dev --dev-url http://localhost:5173`. The host then loads that URL in the webview instead of the embedded assets, so hot reload works, and it still injects the IPC bridge. The dev origin is trusted exactly and only in debug builds: only that exact origin (scheme, host, port) is accepted for IPC, and the dev server is trusted as-is, so `build.devUrl` must stay `null` in anything you ship. `--dev-url` wins over `build.devUrl`. With neither set, the embedded frontend is served and must be built first.
 
@@ -35,7 +41,7 @@ Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattlekit.j
 rattlekit build
 ```
 
-Produces a release build of the host binary (`cargo build --release`). It does not link a Rattle backend: the C ABI is experimental and not wired in 0.0.1, which dispatches only to Rust commands. 0.0.1 has no bundling or installers.
+Produces a release build of the host binary (`cargo build --release`). 0.0.1 has no bundling or installers.
 
 ## Check your machine
 
@@ -43,7 +49,7 @@ Produces a release build of the host binary (`cargo build --release`). It does n
 rattlekit doctor
 ```
 
-Reports whether the tools RattleKit needs (`rustc`, `cargo`, `rattle`, `bazel`) are present, and checks the configured frontend directory.
+Reports whether the tools RattleKit needs (`rustc`, `cargo`, the Rattle compiler) are present, and checks the configured frontend directory.
 
 ## Writing code
 
@@ -68,8 +74,8 @@ See [IPCC.md](IPCC.md) for the protocol, [ABI.md](ABI.md) for the backend contra
 
 | OS | Webview | 0.0.1 |
 |----|---------|-------|
-| macOS | WKWebView | Rust host supported; Rattle backend linking not available |
-| Linux | WebKitGTK 4.1 | build-supported; window startup measured under Xvfb. A Rattle backend is built with the Rattle toolchain but not linked in 0.0.1 |
+| macOS | WKWebView | Rust apps |
+| Linux | WebKitGTK 4.1 | Rattle apps (x86-64) and Rust apps; tested under Xvfb |
 | Windows | WebView2 | untested |
 
-The webview engine comes from the OS. The Rust host builds on macOS and Linux. Linking a Rattle backend over the C ABI is Linux only and not wired into the IPC path in 0.0.1: the backend is built, never linked, so only Rust commands run. The ABI is the contract for linking one in ([ABI.md](ABI.md)); on other platforms its functions are stubs that return an "unsupported" error (`crates/rattlekit/src/abi.rs`).
+The webview engine comes from the OS. The C ABI in [ABI.md](ABI.md) is an older, experimental way to link a backend and is not used by either kind of app.

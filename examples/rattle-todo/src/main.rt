@@ -1,0 +1,202 @@
+//! A todo list in Rattle: state, lists, saved data, keyboard shortcuts and a
+//! confirmation dialog, with no HTML or JavaScript.
+
+#![dialect(Rust)]
+
+mod ui;
+
+use std::thread;
+
+struct Item {
+    id: i64,
+    title: String,
+    done: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Filter {
+    All,
+    Open,
+    Done,
+}
+
+struct Model {
+    items: Vec<Item>,
+    filter: Filter,
+    confirming: bool,
+    next_id: i64,
+}
+
+fn shows(filter: Filter, item: &Item) -> bool {
+    match filter {
+        Filter::All => true,
+        Filter::Open => !item.done,
+        Filter::Done => item.done,
+    }
+}
+
+fn load(store: &ui::Store) -> Model {
+    let saved = ui::store_get_json(store, "items");
+    let mut items = Vec::new();
+    let mut next_id = 1;
+    for index in 0..ui::json_len(&saved) {
+        let entry = ui::json_item(&saved, index);
+        items.push(Item {
+            id: next_id,
+            title: String::from(ui::json_text(&entry, "title")),
+            done: ui::json_flag(&entry, "done"),
+        });
+        next_id += 1;
+    }
+    Model { items, filter: Filter::All, confirming: false, next_id }
+}
+
+fn save(store: &mut ui::Store, model: &Model) {
+    let mut list = ui::json_array();
+    for item in model.items.iter() {
+        let mut entry = ui::json_object();
+        ui::json_set_text(&mut entry, "title", item.title.as_str());
+        ui::json_set_flag(&mut entry, "done", item.done);
+        ui::json_push(&mut list, entry);
+    }
+    ui::store_set_json(store, "items", &list);
+}
+
+fn item_row(item: &Item) -> ui::View {
+    let mut row = ui::row();
+    ui::key_number(&mut row, item.id);
+    let mut check = ui::checkbox("done", item.title.as_str(), item.done, "toggle");
+    ui::set_value_number(&mut check, item.id);
+    ui::add(&mut row, check);
+    ui::add(&mut row, ui::spacer());
+    let mut delete = ui::danger_button("Delete", "delete");
+    ui::set_value_number(&mut delete, item.id);
+    ui::add(&mut row, delete);
+    row
+}
+
+fn view(model: &Model) -> ui::View {
+    let mut page = ui::column();
+    ui::add(&mut page, ui::heading("Todo"));
+
+    let mut entry = ui::row();
+    ui::add(&mut entry, ui::input("draft", "", "What needs doing?", "add"));
+    ui::add(&mut entry, ui::primary_button("Add", "add"));
+    ui::add(&mut page, entry);
+
+    let mut tabs = ui::row();
+    ui::add(&mut tabs, ui::tab("All", "show_all", matches!(model.filter, Filter::All)));
+    ui::add(&mut tabs, ui::tab("Open", "show_open", matches!(model.filter, Filter::Open)));
+    ui::add(&mut tabs, ui::tab("Done", "show_done", matches!(model.filter, Filter::Done)));
+    ui::add(&mut page, tabs);
+
+    let mut list = ui::card();
+    let mut open = 0;
+    let mut shown = 0;
+    for item in model.items.iter() {
+        if !item.done {
+            open += 1;
+        }
+        if shows(model.filter, item) {
+            ui::add(&mut list, item_row(item));
+            shown += 1;
+        }
+    }
+    if shown == 0 {
+        ui::add(&mut list, ui::muted("Nothing here."));
+    }
+    ui::add(&mut page, list);
+
+    let mut footer = ui::row();
+    ui::add(&mut footer, ui::counted(open, "left"));
+    ui::add(&mut footer, ui::spacer());
+    ui::add(&mut footer, ui::button("Clear done", "ask_clear"));
+    ui::add(&mut page, footer);
+
+    if model.confirming {
+        let mut dialog = ui::modal("Clear finished items?");
+        let mut buttons = ui::row();
+        ui::add(&mut buttons, ui::button("Keep them", "cancel"));
+        ui::add(&mut buttons, ui::danger_button("Clear", "clear"));
+        ui::add(&mut dialog, buttons);
+        ui::add(&mut page, dialog);
+    }
+    page
+}
+
+fn position(model: &Model, id: i64) -> Option<usize> {
+    for index in 0..model.items.len() {
+        if model.items[index].id == id {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// Applies one command. Returns whether the saved list changed.
+fn update(app: &mut ui::App, model: &mut Model, command: &ui::Command) -> bool {
+    if ui::is(command, "add") {
+        let title = ui::text_of(command, "draft").trim();
+        if title.is_empty() {
+            return false;
+        }
+        model.items.push(Item { id: model.next_id, title: String::from(title), done: false });
+        model.next_id += 1;
+        // Empty the input for the next item.
+        ui::reset_field(app, "draft");
+        return true;
+    }
+    if ui::is(command, "toggle") {
+        if let Some(index) = position(model, ui::int_of(command, "value", 0)) {
+            model.items[index].done = !model.items[index].done;
+            return true;
+        }
+    } else if ui::is(command, "delete") {
+        if let Some(index) = position(model, ui::int_of(command, "value", 0)) {
+            model.items.remove(index);
+            ui::toast(app, "Deleted");
+            return true;
+        }
+    } else if ui::is(command, "clear") {
+        model.items.retain(|item| !item.done);
+        model.confirming = false;
+        return true;
+    } else if ui::is(command, "ask_clear") {
+        model.confirming = true;
+    } else if ui::is(command, "cancel") {
+        model.confirming = false;
+    } else if ui::is(command, "show_all") {
+        model.filter = Filter::All;
+    } else if ui::is(command, "show_open") {
+        model.filter = Filter::Open;
+    } else if ui::is(command, "show_done") {
+        model.filter = Filter::Done;
+    }
+    false
+}
+
+fn serve(mut app: ui::App) {
+    let mut store = ui::open_store("com.example.rattle-todo");
+    let mut model = load(&store);
+    ui::render(&mut app, view(&model));
+    while ui::wait(&mut app) {
+        let command = ui::next(&mut app);
+        if update(&mut app, &mut model, &command) {
+            save(&mut store, &model);
+        }
+        ui::render(&mut app, view(&model));
+    }
+}
+
+fn main() -> u8 {
+    let mut app = ui::new_app("Todo");
+    ui::set_size(&mut app, 560, 620);
+    ui::set_min_size(&mut app, 380, 320);
+    ui::shortcut(&mut app, "escape", "cancel");
+
+    let worker = ui::clone_app(&app);
+    let handle = thread::spawn(move || serve(worker));
+    let ran = ui::run(&mut app);
+    handle.join();
+    if ran { 0 } else { 1 }
+}

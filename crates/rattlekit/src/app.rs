@@ -517,6 +517,7 @@ pub type WebviewFactory =
 /// Resolves window labels to runtime ids and forwards window operations to
 /// the runtime.
 #[cfg(feature = "wry")]
+#[derive(Clone)]
 pub struct AppHandle {
     handle: RuntimeHandle,
     windows: Arc<Mutex<HashMap<String, WindowId>>>,
@@ -780,7 +781,7 @@ fn identifier() -> Option<String> {
 /// Linux honors `XDG_DATA_HOME` (falling back to `~/.local/share`), macOS uses
 /// `~/Library/Application Support`, Windows `%APPDATA%`. `None` when the
 /// platform variable and home directory are both missing.
-fn data_dir(identifier: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn data_dir(identifier: &str) -> Option<std::path::PathBuf> {
     data_dir_from(
         identifier,
         std::env::var_os("XDG_DATA_HOME"),

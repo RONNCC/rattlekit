@@ -65,6 +65,7 @@ export default defineConfig({
         text: 'Getting started',
         items: [
           { text: 'Getting Started', link: '/docs/GETTING_STARTED.html' },
+          { text: 'Writing apps in Rattle', link: '/docs/RATTLE.html' },
           { text: 'Guides', link: '/docs/GUIDES.html' },
         ],
       },
