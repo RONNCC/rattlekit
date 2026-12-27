@@ -1,0 +1,115 @@
+name: Rattle
+
+# Builds Anthropic's Rattle compiler from source (there are no releases) and
+# caches it, then builds and runs the Rattle examples with it. The first run for
+# a pinned commit takes hours; later runs reuse the cache.
+
+on:
+  push:
+    paths:
+      - "crates/**"
+      - "examples/rattle-*/**"
+      - "scripts/rattle*"
+      - ".github/workflows/rattle.yml"
+  workflow_dispatch:
+
+env:
+  # anthropics/rattle, pinned: it is a research preview and changes freely.
+  RATTLE_REV: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+
+concurrency:
+  group: rattle-toolchain
+  cancel-in-progress: false
+
+jobs:
+  stage1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look for a finished compiler
+        id: done
+        uses: actions/cache/restore@v4
+        with:
+          path: rattle-upstream/rattle/build/stage2
+          key: rattle-stage2-v1-${{ env.RATTLE_REV }}
+          lookup-only: true
+      - name: Restore stage 1 work
+        if: steps.done.outputs.cache-hit != 'true'
+        id: stage1
+        uses: actions/cache/restore@v4
+        with:
+          path: rattle-upstream/rattle/build/stage1
+          key: rattle-stage1-v1-${{ env.RATTLE_REV }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rattle-stage1-v1-${{ env.RATTLE_REV }}-
+      - name: Fetch Rattle
+        if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          git init -q rattle-src
+          git -C rattle-src fetch -q --depth 1 https://github.com/anthropics/rattle "$RATTLE_REV"
+          git -C rattle-src checkout -q FETCH_HEAD
+          mkdir -p rattle-upstream
+          cp -a rattle-src/. rattle-upstream/
+      - name: Add swap
+        if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          sudo fallocate -l 24G /mnt/rattle-swap
+          sudo chmod 600 /mnt/rattle-swap
+          sudo mkswap /mnt/rattle-swap
+          sudo swapon /mnt/rattle-swap
+          free -g
+          df -h
+      - name: Build stage 1
+        if: steps.done.outputs.cache-hit != 'true' && !(hashFiles('rattle-upstream/rattle/build/stage1/bootstrap') != '')
+        run: timeout 340m scripts/rattle-toolchain.sh rattle-upstream 1
+      - name: Save stage 1 work
+        if: always() && steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: rattle-upstream/rattle/build/stage1
+          key: rattle-stage1-v1-${{ env.RATTLE_REV }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  stage2:
+    needs: stage1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look for a finished compiler
+        id: done
+        uses: actions/cache/restore@v4
+        with:
+          path: rattle-upstream/rattle/build/stage2
+          key: rattle-stage2-v1-${{ env.RATTLE_REV }}
+          lookup-only: true
+      - name: Restore stage 1
+        if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: rattle-upstream/rattle/build/stage1
+          key: rattle-stage1-v1-${{ env.RATTLE_REV }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rattle-stage1-v1-${{ env.RATTLE_REV }}-
+      - name: Fetch Rattle
+        if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          git init -q rattle-src
+          git -C rattle-src fetch -q --depth 1 https://github.com/anthropics/rattle "$RATTLE_REV"
+          git -C rattle-src checkout -q FETCH_HEAD
+          mkdir -p rattle-upstream
+          cp -a rattle-src/. rattle-upstream/
+      - name: Add swap
+        if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          sudo fallocate -l 24G /mnt/rattle-swap
+          sudo chmod 600 /mnt/rattle-swap
+          sudo mkswap /mnt/rattle-swap
+          sudo swapon /mnt/rattle-swap
+      - name: Build stage 2
+        if: steps.done.outputs.cache-hit != 'true'
+        run: timeout 345m scripts/rattle-toolchain.sh rattle-upstream 2
+      - name: Save the compiler
+        if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: rattle-upstream/rattle/build/stage2
+          key: rattle-stage2-v1-${{ env.RATTLE_REV }}
