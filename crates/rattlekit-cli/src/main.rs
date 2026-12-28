@@ -1,6 +1,7 @@
 //! The `rattlekit` command.
 
 mod build;
+mod bundle;
 mod cli;
 mod dev;
 mod info;
@@ -24,6 +25,7 @@ fn main() {
         } => init::run(path, name, force, ci, rust).map_err(dev::Error::from),
         Command::Dev { dev_url } => dev::run(dev_url),
         Command::Build => build::run(),
+        Command::Bundle => bundle::run(),
         Command::Doctor => info::run().map_err(dev::Error::from),
     };
     if let Err(error) = result {

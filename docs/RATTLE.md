@@ -10,19 +10,30 @@ rattlekit init my-app && cd my-app
 export RATTLE_STAGE=/path/to/rattle/rattle/build/stage2
 rattlekit dev      # build and open the window
 rattlekit build    # leave the executable in target/rattle/
+rattlekit bundle   # package it as a .deb in target/bundle/
 ```
 
 ## The toolchain
 
 Rattle publishes no releases and runs on **x86-64 Linux with AVX2 only**, so
-the compiler is built from source once. That takes hours and about 16 GiB of
-memory:
+the compiler is built from source once. That takes about six hours on four
+cores and 16 GiB of memory:
 
 ```sh
 git clone https://github.com/anthropics/rattle
 rattlekit/scripts/rattle-toolchain.sh rattle 1
 rattlekit/scripts/rattle-toolchain.sh rattle 2
 export RATTLE_STAGE=$PWD/rattle/rattle/build/stage2
+```
+
+Or download the one this repository's CI built (x86-64 Linux, unproved, about
+100 MB), from the `rattle-compiler` artifact of a
+[Rattle workflow run](https://github.com/RONNCC/rattlekit/actions/workflows/rattle.yml):
+
+```sh
+gh run download -R RONNCC/rattlekit -n rattle-compiler
+mkdir rattle-stage && tar -xzf rattle-compiler.tar.gz -C rattle-stage
+export RATTLE_STAGE=$PWD/rattle-stage
 ```
 
 `rattlekit doctor` says whether it was found. On macOS or Windows use
@@ -80,6 +91,7 @@ signature in it against the Rust library.
 | Reading a command | `is`, `value_of`, `text_of`, `int_of`, `float_of`, `flag_of`, `data_of` |
 | Behaviour | `every` (timers), `shortcut`, `toast`, `reset_field` |
 | Window | `set_size`, `set_min_size`, `set_resizable`, `set_title`, `set_fullscreen`, `close` |
+| Files and clipboard | `open_file`, `save_file`, `open_folder`, `copy_text`, `paste_text` |
 | Saved data | `open_store`, `store_get`, `store_set`, `store_get_json`, `store_set_json` |
 | JSON | `json_object`, `json_array`, `json_parse`, and readers and writers for both |
 | Your own page | `set_html`, `set_style`, `set_script`, `load_assets`, `allow`, `reply`, `emit` |
@@ -93,18 +105,36 @@ Things worth knowing:
   field changes. To empty an input after using it, call `reset_field`.
 - **Only what is on screen can fire.** An action no rendered widget or shortcut
   sends is refused, and every string you render is escaped.
+- **Dialogs and the clipboard** do not block. The answer arrives as a command
+  named by the `action` you pass, with the path or text in `value_of`; it is
+  `""` when the user cancelled. Read and write the file with `std::fs`.
 - **Your own page.** With `set_html` or `load_assets` the page talks to Rattle
   with `window.rattlekit.invoke`; `allow` each command and answer with `reply`.
 
 The [todo example](../examples/rattle-todo) uses most of this.
 
+## Installing on another machine
+
+`rattlekit bundle` builds the app and writes
+`target/bundle/<name>_<version>_amd64.deb`, for Debian and Ubuntu:
+
+```sh
+sudo apt install ./target/bundle/my-app_0.0.1_amd64.deb
+```
+
+The package holds the executable and a desktop menu entry, plus the square PNGs
+listed in `bundle.icon` of `rattlekit.json`, and depends on the webview. It
+runs on the distribution release it was built on, or a newer one. Only the
+executable is packaged, so put files the app needs inside it with `add_asset`
+and do not rely on `load_assets` from a relative folder.
+
 ## What is not covered yet
 
 The library:
 
-- native menus, a tray icon, file open and save dialogs, notifications
+- native menus, a tray icon, notifications
 - more than one window
-- installers and app bundles
+- installers other than `.deb`
 
 The language:
 

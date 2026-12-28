@@ -1978,6 +1978,7 @@ dependencies = [
  "criterion",
  "getrandom",
  "glob",
+ "gtk",
  "mime_guess",
  "percent-encoding",
  "rattlekit-config",

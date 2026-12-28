@@ -17,6 +17,8 @@
 //! Without the `wry` feature the same API runs headlessly, for tests.
 
 mod data;
+#[cfg(all(feature = "wry", target_os = "linux"))]
+mod desktop;
 mod view;
 
 pub use data::{Json, Store};
@@ -136,6 +138,20 @@ impl AppState {
     fn push(&self, inner: &mut AppInner, pending: Pending) {
         inner.queue.push_back(pending);
         self.ready.notify_all();
+    }
+
+    /// Queues `action` with `value`, the answer to something the app asked.
+    #[cfg(all(feature = "wry", target_os = "linux"))]
+    fn answer(&self, action: String, value: String) {
+        let mut inner = self.lock();
+        if !inner.closed {
+            let pending = Pending {
+                name: action,
+                payload: serde_json::json!({ "value": value }),
+                reply_tx: None,
+            };
+            self.push(&mut inner, pending);
+        }
     }
 
     fn close(&self) {
@@ -458,6 +474,95 @@ impl App {
     #[cfg(feature = "wry")]
     fn handle(&self) -> Option<crate::AppHandle> {
         self.state.lock().handle.clone()
+    }
+
+    // File dialogs and the clipboard. Answers arrive as commands, so nothing
+    // blocks. Each returns `false` when it cannot ask: no window is open yet,
+    // or the build has no GUI.
+
+    /// Asks which file to open. `action` then arrives as a command whose
+    /// value is the path, or `""` if the dialog was cancelled.
+    pub fn open_file(app: &mut Self, action: &str) -> bool {
+        #[cfg(all(feature = "wry", target_os = "linux"))]
+        {
+            app.pick(desktop::Pick::Open, action)
+        }
+        #[cfg(not(all(feature = "wry", target_os = "linux")))]
+        {
+            let _ = (app, action);
+            false
+        }
+    }
+
+    /// Asks where to save, suggesting the file name `name`. The answer arrives
+    /// as for [`App::open_file`]; an existing file is only chosen once the user
+    /// has agreed to replace it.
+    pub fn save_file(app: &mut Self, name: &str, action: &str) -> bool {
+        #[cfg(all(feature = "wry", target_os = "linux"))]
+        {
+            app.pick(desktop::Pick::Save(name.to_owned()), action)
+        }
+        #[cfg(not(all(feature = "wry", target_os = "linux")))]
+        {
+            let _ = (app, name, action);
+            false
+        }
+    }
+
+    /// Asks for a folder. The answer arrives as for [`App::open_file`].
+    pub fn open_folder(app: &mut Self, action: &str) -> bool {
+        #[cfg(all(feature = "wry", target_os = "linux"))]
+        {
+            app.pick(desktop::Pick::Folder, action)
+        }
+        #[cfg(not(all(feature = "wry", target_os = "linux")))]
+        {
+            let _ = (app, action);
+            false
+        }
+    }
+
+    #[cfg(all(feature = "wry", target_os = "linux"))]
+    fn pick(&self, pick: desktop::Pick, action: &str) -> bool {
+        let Some(handle) = self.handle() else {
+            return false;
+        };
+        let state = Arc::clone(&self.state);
+        let action = action.to_owned();
+        desktop::pick(&handle, pick, move |path| state.answer(action, path))
+    }
+
+    /// Puts `text` on the clipboard.
+    pub fn copy_text(app: &mut Self, text: &str) -> bool {
+        #[cfg(all(feature = "wry", target_os = "linux"))]
+        {
+            app.handle()
+                .is_some_and(|handle| desktop::copy(&handle, text.to_owned()))
+        }
+        #[cfg(not(all(feature = "wry", target_os = "linux")))]
+        {
+            let _ = (app, text);
+            false
+        }
+    }
+
+    /// Reads the clipboard: `action` then arrives as a command whose value is
+    /// the text, or `""` if there is none.
+    pub fn paste_text(app: &mut Self, action: &str) -> bool {
+        #[cfg(all(feature = "wry", target_os = "linux"))]
+        {
+            let Some(handle) = app.handle() else {
+                return false;
+            };
+            let state = Arc::clone(&app.state);
+            let action = action.to_owned();
+            desktop::paste(&handle, move |text| state.answer(action, text))
+        }
+        #[cfg(not(all(feature = "wry", target_os = "linux")))]
+        {
+            let _ = (app, action);
+            false
+        }
     }
 
     // Commands.

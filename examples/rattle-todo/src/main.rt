@@ -1,5 +1,6 @@
-//! A todo list in Rattle: state, lists, saved data, keyboard shortcuts and a
-//! confirmation dialog, with no HTML or JavaScript.
+//! A todo list in Rattle: state, lists, saved data, keyboard shortcuts, a
+//! confirmation dialog, export to a file and the clipboard, with no HTML or
+//! JavaScript.
 
 #![dialect(Rust)]
 
@@ -113,6 +114,12 @@ fn view(model: &Model) -> ui::View {
     ui::add(&mut footer, ui::button("Clear done", "ask_clear"));
     ui::add(&mut page, footer);
 
+    let mut tools = ui::row();
+    ui::add(&mut tools, ui::button("Paste as item", "paste"));
+    ui::add(&mut tools, ui::button("Copy list", "copy"));
+    ui::add(&mut tools, ui::button("Export…", "export"));
+    ui::add(&mut page, tools);
+
     if model.confirming {
         let mut dialog = ui::modal("Clear finished items?");
         let mut buttons = ui::row();
@@ -122,6 +129,39 @@ fn view(model: &Model) -> ui::View {
         ui::add(&mut page, dialog);
     }
     page
+}
+
+/// The list as plain text, one item a line.
+fn as_text(model: &Model) -> String {
+    let mut text = String::new();
+    for item in model.items.iter() {
+        text.push_str(if item.done { "[x] " } else { "[ ] " });
+        text.push_str(item.title.as_str());
+        text.push_str("\n");
+    }
+    text
+}
+
+fn add_item(model: &mut Model, title: &str) -> bool {
+    let title = title.trim();
+    if title.is_empty() {
+        return false;
+    }
+    model.items.push(Item { id: model.next_id, title: String::from(title), done: false });
+    model.next_id += 1;
+    true
+}
+
+fn export(app: &mut ui::App, model: &Model, path: &str) {
+    // The dialog was cancelled.
+    if path.is_empty() {
+        return;
+    }
+    let text = as_text(model);
+    match std::fs::write(path, text.as_str()) {
+        Ok(()) => ui::toast(app, "Exported"),
+        Err(_) => ui::toast(app, "Could not write that file"),
+    }
 }
 
 fn position(model: &Model, id: i64) -> Option<usize> {
@@ -136,15 +176,15 @@ fn position(model: &Model, id: i64) -> Option<usize> {
 /// Applies one command. Returns whether the saved list changed.
 fn update(app: &mut ui::App, model: &mut Model, command: &ui::Command) -> bool {
     if ui::is(command, "add") {
-        let title = ui::text_of(command, "draft").trim();
-        if title.is_empty() {
+        if !add_item(model, ui::text_of(command, "draft")) {
             return false;
         }
-        model.items.push(Item { id: model.next_id, title: String::from(title), done: false });
-        model.next_id += 1;
         // Empty the input for the next item.
         ui::reset_field(app, "draft");
         return true;
+    }
+    if ui::is(command, "pasted") {
+        return add_item(model, ui::value_of(command));
     }
     if ui::is(command, "toggle") {
         if let Some(index) = position(model, ui::int_of(command, "value", 0)) {
@@ -171,6 +211,17 @@ fn update(app: &mut ui::App, model: &mut Model, command: &ui::Command) -> bool {
         model.filter = Filter::Open;
     } else if ui::is(command, "show_done") {
         model.filter = Filter::Done;
+    } else if ui::is(command, "copy") {
+        let text = as_text(model);
+        if ui::copy_text(app, text.as_str()) {
+            ui::toast(app, "Copied");
+        }
+    } else if ui::is(command, "paste") {
+        ui::paste_text(app, "pasted");
+    } else if ui::is(command, "export") {
+        ui::save_file(app, "todo.txt", "export_to");
+    } else if ui::is(command, "export_to") {
+        export(app, model, ui::value_of(command));
     }
     false
 }
@@ -193,6 +244,9 @@ fn main() -> u8 {
     ui::set_size(&mut app, 560, 620);
     ui::set_min_size(&mut app, 380, 320);
     ui::shortcut(&mut app, "escape", "cancel");
+    ui::shortcut(&mut app, "ctrl+e", "export");
+    ui::shortcut(&mut app, "ctrl+shift+c", "copy");
+    ui::shortcut(&mut app, "ctrl+shift+v", "paste");
 
     let worker = ui::clone_app(&app);
     let handle = thread::spawn(move || serve(worker));

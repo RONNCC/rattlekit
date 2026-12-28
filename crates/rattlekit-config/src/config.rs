@@ -17,8 +17,6 @@ pub struct Config {
     /// Allowed so editors can validate the file; ignored when loading.
     #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
-    // Reserved: parsed and validated, but nothing reads them yet (no
-    // packaging step exists). Wire them when `bundle` is implemented.
     #[serde(default = "default_product_name")]
     pub product_name: String,
     #[serde(default = "default_version")]
@@ -71,9 +69,8 @@ pub struct SecurityConfig {
     pub open_external: Vec<String>,
 }
 
-/// `bundle` section. Reserved for a future packaging step: the runtime and
-/// CLI parse it but nothing reads it yet, so `active: true` does not bundle
-/// anything.
+/// `bundle` section. `rattlekit bundle` installs the square PNGs in `icon`;
+/// `active` and `targets` are parsed but not read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BundleConfig {

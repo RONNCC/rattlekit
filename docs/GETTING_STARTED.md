@@ -41,7 +41,9 @@ Running a frontend dev server (Vite, etc.)? Point `build.devUrl` in `rattlekit.j
 rattlekit build
 ```
 
-Produces a release build of the host binary (`cargo build --release`). 0.0.1 has no bundling or installers.
+Produces a release build of the host binary (`cargo build --release`).
+
+On Debian or Ubuntu, `rattlekit bundle` builds the app and packages it as a `.deb` in `target/bundle/`, with a desktop menu entry and the square PNGs listed in `bundle.icon`. There is no macOS or Windows installer yet.
 
 ## Check your machine
 

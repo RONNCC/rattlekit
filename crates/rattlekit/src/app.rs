@@ -611,6 +611,14 @@ impl AppHandle {
         }
     }
 
+    /// Runs `f` on the event loop's thread, the only one that may touch
+    /// native widgets.
+    pub fn run_on_main_thread(&self, f: impl FnOnce() + Send + 'static) -> Result<(), Error> {
+        self.handle
+            .run_on_main_thread(Box::new(f))
+            .map_err(Error::from)
+    }
+
     /// The window id of `label`, or an error naming the unknown label.
     fn window(&self, label: &str) -> Result<WindowId, Error> {
         resolve_window(&lock_or_recover(&self.windows), label)
