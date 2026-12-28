@@ -5,15 +5,15 @@ use crate::chats::Message;
 use crate::ui;
 
 const DEFAULT_MODEL: &str = "claude-opus-5-6";
-const INSTRUCTIONS: &str = "You are a helpful assistant in a small desktop chat app called Moorfinch. \
+const INSTRUCTIONS: &str = "You are a helpful assistant in a small desktop chat app called ChatApp. \
 The app shows paragraphs, headings, lists, fenced code, inline code and bold, but no tables or links.";
 
 const DEMO: [&str; 3] = [
-    "This is a **demo reply**: no model is connected, so Moorfinch is reading you something written in \
+    "This is a **demo reply**: no model is connected, so ChatApp is reading you something written in \
 advance.\n\nIt still shows how a real one arrives, a few words at a time, with:\n\n- lists,\n- **bold** and \
-`inline code`,\n- and blocks of code.\n\n```\nfn main() {\n    println!(\"hello from the moor\");\n}\n```",
+`inline code`,\n- and blocks of code.\n\n```\nfn main() {\n    println!(\"hello from ChatApp\");\n}\n```",
     "Another canned one. A real model would answer what you asked; this only shows the shape.\n\n\
-1. Set a key in your environment.\n2. Start Moorfinch again.\n3. Ask once more.",
+1. Set a key in your environment.\n2. Start ChatApp again.\n3. Ask once more.",
     "Still the demo. You can stop a reply with `Esc`, start a new chat with `Ctrl+N`, and your chats are \
 kept for next time.",
 ];
@@ -57,7 +57,7 @@ impl Model {
             url.pop();
         }
         url.push_str("/v1/messages");
-        let mut name = setting("MOORFINCH_MODEL");
+        let mut name = setting("CHATAPP_MODEL");
         if name.is_empty() {
             name.push_str(DEFAULT_MODEL);
         }

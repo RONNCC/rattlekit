@@ -187,11 +187,11 @@ jobs:
         with:
           name: rattle-screenshots
           path: shots
-      - name: Upload Moorfinch, ready to install
+      - name: Upload ChatApp, ready to install
         uses: actions/upload-artifact@v4
         with:
-          name: moorfinch-deb
-          path: examples/rattle-moorfinch/target/bundle/*.deb
+          name: chatapp-deb
+          path: examples/rattle-chatapp/target/bundle/*.deb
           if-no-files-found: error
           retention-days: 90
 

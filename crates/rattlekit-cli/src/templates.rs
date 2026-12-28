@@ -66,7 +66,7 @@ mod tests {
         let template = include_str!("../templates/rattle/src/ui.rt");
         for copy in [
             include_str!("../../../examples/rattle-todo/src/ui.rt"),
-            include_str!("../../../examples/rattle-moorfinch/src/ui.rt"),
+            include_str!("../../../examples/rattle-chatapp/src/ui.rt"),
         ] {
             assert_eq!(
                 template, copy,

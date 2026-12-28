@@ -1,16 +1,18 @@
-# Moorfinch
+# ChatApp
+
+![ChatApp running](../../docs/images/chatapp.jpg)
 
 A small chat app written in Rattle: a list of chats, message bubbles, replies
 that stream in, and a box to type in. No HTML or JavaScript.
 
-To try it without building anything, download `moorfinch-deb` from the latest
+To try it without building anything, download `chatapp-deb` from the latest
 [Rattle workflow run](https://github.com/RONNCC/rattlekit/actions/workflows/rattle.yml?query=branch%3Amaster)
 (you have to be signed in to GitHub), unzip it, and on x86-64 Ubuntu 24.04 or
 newer:
 
 ```sh
-sudo apt install ./moorfinch_0.1.0_amd64.deb
-moorfinch
+sudo apt install ./chatapp_0.1.0_amd64.deb
+chatapp
 ```
 
 To change it and build it yourself:
@@ -43,14 +45,14 @@ The token from `ant` expires after a while; export it again then.
 
 | Variable | For |
 |---|---|
-| `MOORFINCH_MODEL` | another model than `claude-opus-5-6` |
+| `CHATAPP_MODEL` | another model than `claude-opus-5-6` |
 | `ANTHROPIC_BASE_URL` | another server with the same API |
 
 With the default model the request also asks the API to hand a declined prompt
 to a fallback model (`fallbacks: "default"`).
 
 The key is only read from the environment and sent to that server. Chats are
-saved in `~/.local/share/com.example.moorfinch/store.json`.
+saved in `~/.local/share/com.example.chatapp/store.json`.
 
 - `src/main.rt`: state, screen and what each action does.
 - `src/model.rt`: the API request and its stream, and the demo replies.

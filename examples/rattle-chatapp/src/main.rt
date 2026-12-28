@@ -1,4 +1,4 @@
-//! Moorfinch: a small chat app. State and logic are here, the look is in
+//! ChatApp: a small chat app. State and logic are here, the look is in
 //! `style.rt`, and there is no HTML or JavaScript.
 //!
 //! With `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`) set, replies stream
@@ -23,7 +23,7 @@ struct Reply {
     chat: i64,
 }
 
-struct Moorfinch {
+struct ChatApp {
     store: ui::Store,
     chats: Vec<Chat>,
     /// The chat on screen, or 0 for a new one not yet written to.
@@ -42,7 +42,7 @@ fn position(chats: &Vec<Chat>, id: i64) -> Option<usize> {
     None
 }
 
-impl Moorfinch {
+impl ChatApp {
     fn streaming(&self, chat: i64) -> bool {
         match &self.reply {
             Some(reply) => reply.chat == chat,
@@ -155,7 +155,7 @@ impl Moorfinch {
             "Connected to a model."
         });
         ui::class(&mut status, "status");
-        let mut side = col![ui::heading("Moorfinch"), new, list, status];
+        let mut side = col![ui::heading("ChatApp"), new, list, status];
         ui::class(&mut side, "side");
         side
     }
@@ -201,7 +201,7 @@ impl Moorfinch {
         // Back to the box after sending, and on changing chats.
         let mark = format!("{}:{}", self.current, count);
         let mut input = ui::textarea("prompt", "", "");
-        ui::placeholder(&mut input, "Message Moorfinch");
+        ui::placeholder(&mut input, "Message ChatApp");
         ui::on_enter(&mut input, "send");
         ui::key(&mut input, "prompt");
         ui::focus(&mut input, mark.as_str());
@@ -241,7 +241,7 @@ fn bubble(message: &Message, waiting: bool) -> ui::View {
     said
 }
 
-impl ui::Program for Moorfinch {
+impl ui::Program for ChatApp {
     fn view(&self) -> ui::View {
         let mut main = col![self.thread(), self.composer()];
         ui::class(&mut main, "main");
@@ -288,7 +288,7 @@ impl ui::Program for Moorfinch {
 }
 
 fn main() -> u8 {
-    let store = ui::open_store("com.example.moorfinch");
+    let store = ui::open_store("com.example.chatapp");
     let chats = chats::load(&store);
     let mut next_id = 1;
     for chat in chats.iter() {
@@ -296,6 +296,6 @@ fn main() -> u8 {
             next_id = chat.id + 1;
         }
     }
-    let app = Moorfinch { store, chats, current: 0, next_id, model: Model::from_env(), reply: None };
-    ui::start("Moorfinch", app)
+    let app = ChatApp { store, chats, current: 0, next_id, model: Model::from_env(), reply: None };
+    ui::start("ChatApp", app)
 }

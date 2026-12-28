@@ -1,4 +1,4 @@
-//! Moorfinch's look: cool mist and heather, a sidebar, one centred column.
+//! ChatApp's look: cool mist and heather, a sidebar, one centred column.
 
 pub const CSS: &str = r#"
 :root {

@@ -1,6 +1,20 @@
 # RattleKit
 
-Small desktop apps written in [Rattle](https://github.com/anthropics/rattle), with no HTML or JavaScript. This is a whole app:
+Small desktop apps in the OS's own webview: written in [Rattle](https://github.com/anthropics/rattle) with built-in widgets, or in Rust with your own HTML.
+
+### ChatApp, written in Rattle
+
+![ChatApp: a sidebar of chats, a streamed reply and a box to type in](docs/images/chatapp.jpg)
+
+A chat app with no HTML or JavaScript. [Run it or read its code](examples/rattle-chatapp).
+
+### Instrument and Notes, Rust with HTML
+
+| ![Instrument: a paper instrument panel with live tick events](docs/images/instrument.png) | ![Notes: a two-pane notes editor](docs/images/notes.png) |
+|---|---|
+| [Instrument](examples/instrument): live events and system info | [Notes](examples/notes): search and saved notes |
+
+## A whole Rattle app
 
 ```rattle
 #![dialect(Rust)]
@@ -34,8 +48,6 @@ fn main() -> u8 {
     ui::start("hello", Counter { count: 0 })
 }
 ```
-
-![The counter app in its window](docs/images/counter.png)
 
 You give it your state, a `view` that draws it and an `update` for what the user does. RattleKit opens the window and redraws after each update.
 
@@ -131,20 +143,14 @@ Real apps on the 0.0.1 runtime, each with its own design system:
 
 | Example | Shows |
 |---|---|
-| [`examples/rattle-moorfinch`](examples/rattle-moorfinch) | **Rattle.** A chat app: sidebar, streaming replies, a model API or a demo · [README](examples/rattle-moorfinch/README.md) |
+| [`examples/rattle-chatapp`](examples/rattle-chatapp) | **Rattle.** A chat app: sidebar, streaming replies, a model API or a demo · [README](examples/rattle-chatapp/README.md) |
 | [`examples/rattle-todo`](examples/rattle-todo) | **Rattle.** Widgets, lists, saved data, a shortcut, a dialog · [README](examples/rattle-todo/README.md) |
 | [`examples/rattle-hello`](examples/rattle-hello) | **Rattle** answering its own HTML page · [README](examples/rattle-hello/README.md) |
 | [`examples/hello`](examples/hello) | The smallest app: one command, one event |
 | [`examples/instrument`](examples/instrument) | Live events, system info, uptime, sandboxed directory reads · [README](examples/instrument/README.md) |
-| [`examples/chat`](examples/chat) | Conversation CRUD, streaming replies over events |
+| [`examples/chat`](examples/chat) | Chat, a Rust app with an HTML page: conversation CRUD, streaming replies over events |
 | [`examples/notes`](examples/notes) | Two-pane editor, search, JSON persistence |
 | [`examples/build-chain`](examples/build-chain) | The whole build chain end to end (`run.sh`) |
-
-![The Instrument example: paper-instrument design with live tick events](docs/images/instrument.png)
-
-![The Chat example: ink sidebar and warm paper transcript](docs/images/chat.png)
-
-![The Notes example: editorial two-pane notes app](docs/images/notes.png)
 
 ## Platform support
 

@@ -120,7 +120,7 @@ Things worth knowing:
   with `window.rattlekit.invoke`; `allow` each command and answer with `reply`.
 
 The [todo example](../examples/rattle-todo) uses much of this, and
-[Moorfinch](../examples/rattle-moorfinch), a chat app, shows streaming.
+[ChatApp](../examples/rattle-chatapp), a chat app, shows streaming.
 
 ## Installing on another machine
 
