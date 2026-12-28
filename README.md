@@ -131,12 +131,12 @@ Real apps on the 0.0.1 runtime, each with its own design system:
 
 | Example | Shows |
 |---|---|
-| [`examples/rattle-moorfinch`](examples/rattle-moorfinch) | **Rattle.** A chat app: sidebar, streaming replies, a model API or a demo · [README](examples/rattle-moorfinch/README.md) |
+| [`examples/rattle-chatapp`](examples/rattle-chatapp) | **Rattle.** A chat app: sidebar, streaming replies, a model API or a demo · [README](examples/rattle-chatapp/README.md) |
 | [`examples/rattle-todo`](examples/rattle-todo) | **Rattle.** Widgets, lists, saved data, a shortcut, a dialog · [README](examples/rattle-todo/README.md) |
 | [`examples/rattle-hello`](examples/rattle-hello) | **Rattle** answering its own HTML page · [README](examples/rattle-hello/README.md) |
 | [`examples/hello`](examples/hello) | The smallest app: one command, one event |
 | [`examples/instrument`](examples/instrument) | Live events, system info, uptime, sandboxed directory reads · [README](examples/instrument/README.md) |
-| [`examples/chat`](examples/chat) | Conversation CRUD, streaming replies over events |
+| [`examples/chat`](examples/chat) | Chat, a Rust app with an HTML page: conversation CRUD, streaming replies over events |
 | [`examples/notes`](examples/notes) | Two-pane editor, search, JSON persistence |
 | [`examples/build-chain`](examples/build-chain) | The whole build chain end to end (`run.sh`) |
 
