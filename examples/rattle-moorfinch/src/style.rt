@@ -1,0 +1,61 @@
+//! Moorfinch's look: cool mist and heather, a sidebar, one centred column.
+
+pub const CSS: &str = r#"
+:root {
+  --rk-paper: #f7f6f9; --rk-panel: #edebf2; --rk-ink: #221f29; --rk-ink-soft: #6a6476;
+  --rk-hair: #dedae6; --rk-accent: #65478f;
+  --rk-size-md: 15px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --rk-paper: #19171f; --rk-panel: #221f2a; --rk-ink: #ebe8f1; --rk-ink-soft: #a9a2b8;
+    --rk-hair: #352f41; --rk-accent: #b59be0;
+  }
+}
+html, body, #rk-root { height: 100%; }
+body { padding: 0; overflow: hidden; }
+#rk-root button {
+  border: 1px solid transparent; border-radius: 10px; font: inherit; letter-spacing: normal; text-transform: none;
+}
+#rk-root button:hover { background: var(--rk-hair); color: var(--rk-ink); }
+
+#rk-root .shell { height: 100%; flex-wrap: nowrap; align-items: stretch; gap: 0; }
+#rk-root .side {
+  width: 232px; flex: none; min-height: 0; padding: 18px 12px; gap: 10px;
+  background: var(--rk-panel); border-right: 1px solid var(--rk-hair);
+}
+#rk-root .side h1 { margin: 0 8px 6px; font: 600 21px var(--rk-font-serif); color: var(--rk-accent); }
+#rk-root button.new { text-align: left; border-color: var(--rk-hair); background: var(--rk-paper); }
+.chats { flex: 1; min-height: 0; overflow-y: auto; gap: 2px; }
+#rk-root .chat { flex-wrap: nowrap; gap: 0; border-radius: 10px; }
+.chat.active { background: var(--rk-hair); }
+#rk-root .chat .title { flex: 1; min-width: 0; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#rk-root .chat .remove { color: var(--rk-ink-soft); visibility: hidden; }
+#rk-root .chat:hover .remove, #rk-root .chat .remove:focus-visible { visibility: visible; }
+.status { font-size: 13px; color: var(--rk-ink-soft); padding: 0 8px; }
+
+.main { flex: 1; min-width: 0; min-height: 0; gap: 0; }
+.thread { flex: 1; min-height: 0; overflow-y: auto; gap: 22px; padding: 32px max(24px, calc((100% - 700px) / 2)) 16px; }
+.welcome { margin: auto; align-items: center; gap: 14px; text-align: center; }
+#rk-root .welcome h2 { font: 400 32px var(--rk-font-serif); }
+#rk-root .welcome .rk-row { justify-content: center; }
+#rk-root button.idea { border-color: var(--rk-hair); border-radius: 999px; padding: 6px 14px; }
+.you { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px; background: var(--rk-panel); }
+.you p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply { line-height: 1.65; gap: 6px; }
+.note { font-size: 13px; color: var(--rk-ink-soft); }
+.waiting { color: var(--rk-ink-soft); animation: breathe 1.4s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: 0.35; } }
+
+#rk-root .composer {
+  margin: 0 max(16px, calc((100% - 720px) / 2)) 18px; padding: 10px 10px 8px 14px; gap: 4px;
+  border: 1px solid var(--rk-hair); border-radius: 18px; background: var(--rk-paper);
+  box-shadow: 0 6px 24px rgb(40 20 70 / 8%);
+}
+#rk-root .composer:focus-within { border-color: var(--rk-accent); }
+#rk-root .composer textarea {
+  min-height: 2.9em; max-height: 12em; padding: 4px 2px; border: 0; outline: 0; resize: none; background: transparent;
+}
+.hint { font-size: 12px; color: var(--rk-ink-soft); }
+#rk-root button.send { background: var(--rk-accent); color: var(--rk-paper); padding: 5px 18px; }
+"#;

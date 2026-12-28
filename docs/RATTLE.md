@@ -91,16 +91,17 @@ library.
 | Need | Functions |
 |---|---|
 | Layout | `column`, `row`, `card`, `grid`, `modal`, `spacer`, `divider` |
-| Text | `heading`, `subheading`, `text`, `muted`, `number`, `counted`, `code`, `badge`, `image` |
+| Text | `heading`, `subheading`, `text`, `muted`, `markdown`, `number`, `counted`, `code`, `badge`, `image` |
 | Controls | `button`, `primary_button`, `danger_button`, `tab`, `input`, `password`, `textarea`, `checkbox`, `select`, `slider`, `progress` |
 | Tables | `table`, `table_row`, `heading_cell`, `cell` |
 | Composing | `col!`, `row!`, `card!`, `add`, `class`, `key`, `set_value`, `disable` |
 | Reading a command | `is`, `value_of`, `text_of`, `int_of`, `float_of`, `flag_of`, `data_of` |
-| Behaviour | `every` (timers), `shortcut`, `toast`, `reset_field` |
+| Behaviour | `every` (timers), `shortcut`, `toast`, `reset_field`, `on_enter`, `focus`, `follow` |
+| Streaming | `stream_post` (HTTP, with the `http` feature), `stream_text`, `cancel_stream` |
 | Window | `set_size`, `set_min_size`, `set_resizable`, `set_title`, `set_fullscreen`, `close` |
 | Files and clipboard | `open_file`, `save_file`, `open_folder`, `copy_text`, `paste_text` |
 | Saved data | `open_store`, `store_get`, `store_set`, `store_get_json`, `store_set_json` |
-| JSON | `json_object`, `json_array`, `json_parse`, and readers and writers for both |
+| JSON | `json_object`, `json_array`, `json_parse`, `json_get`, and readers and writers for both |
 | Your own page | `set_html`, `set_style`, `set_script`, `load_assets`, `allow`, `reply`, `emit` |
 
 Things worth knowing:
@@ -118,7 +119,8 @@ Things worth knowing:
 - **Your own page.** With `set_html` or `load_assets` the page talks to Rattle
   with `window.rattlekit.invoke`; `allow` each command and answer with `reply`.
 
-The [todo example](../examples/rattle-todo) uses most of this.
+The [todo example](../examples/rattle-todo) uses much of this, and
+[Moorfinch](../examples/rattle-moorfinch), a chat app, shows streaming.
 
 ## Installing on another machine
 
@@ -153,4 +155,6 @@ The language:
 - **Calls into the library are foreign calls**, which Rattle takes on trust in
   any build.
 
-Files, sockets and threads need no wrapper: use Rattle's `std`.
+Files, sockets and threads need no wrapper: use Rattle's `std`. It has no TLS
+and cannot start programs, so HTTPS goes through `stream_post`: add
+`"rattlekit/http"` to the `gui` feature in `image/Cargo.toml`.

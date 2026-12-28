@@ -155,6 +155,22 @@ extern "Rust" {
     #[rust_name = "App::paste_text"]
     pub fn paste_text(app: &mut App, action: &str) -> bool;
 
+    // Streams: text that arrives a piece at a time, each piece a command named
+    // `action`. Read it with `value_of`; the last has the flag "done", and the
+    // text "error" if something went wrong. Each returns the stream's number,
+    // also in the command under "stream".
+
+    /// POSTs `body` to `url` and streams the reply line by line; the last
+    /// piece has the number "status". `headers` is an object of strings. Turn
+    /// on the `http` feature of rattlekit in image/Cargo.toml to use it.
+    #[rust_name = "App::stream_post"]
+    pub fn stream_post(app: &mut App, url: &str, headers: &Json, body: &Json, action: &str) -> u64;
+    /// Streams `text` a word every `millis` milliseconds.
+    #[rust_name = "App::stream_text"]
+    pub fn stream_text(app: &mut App, text: &str, millis: u64, action: &str) -> u64;
+    #[rust_name = "App::cancel_stream"]
+    pub fn cancel_stream(app: &mut App, stream: u64);
+
     // Commands and events.
 
     /// Blocks until there is a command; `false` once the app has closed.
@@ -274,6 +290,22 @@ extern "Rust" {
     #[rust_name = "View::cell"]
     pub fn cell(text: &str) -> View;
 
+    /// Paragraphs, headings, lists, fenced code, `code` and **bold**.
+    #[rust_name = "View::markdown"]
+    pub fn markdown(source: &str) -> View;
+    /// Sends `action` on Enter; in a textarea, Shift+Enter makes a new line.
+    #[rust_name = "View::on_enter"]
+    pub fn on_enter(view: &mut View, action: &str);
+    #[rust_name = "View::placeholder"]
+    pub fn placeholder(view: &mut View, text: &str);
+    /// Keeps a scrolling box at its end; a new `mark` takes it there again.
+    #[rust_name = "View::follow"]
+    pub fn follow(view: &mut View, mark: &str);
+
+    /// Puts the cursor in this field when it appears and when `mark` changes.
+    #[rust_name = "View::focus"]
+    pub fn focus(view: &mut View, mark: &str);
+
     #[rust_name = "View::add"]
     pub fn add(parent: &mut View, child: View);
     #[rust_name = "View::class"]
@@ -317,6 +349,9 @@ extern "Rust" {
     pub fn json_int(json: &Json, key: &str, default: i64) -> i64;
     #[rust_name = "Json::flag"]
     pub fn json_flag(json: &Json, key: &str) -> bool;
+    /// The value under `key`, to walk into nested objects.
+    #[rust_name = "Json::get"]
+    pub fn json_get(json: &Json, key: &str) -> Json;
     #[rust_name = "Json::len"]
     pub fn json_len(json: &Json) -> usize;
     #[rust_name = "Json::item"]

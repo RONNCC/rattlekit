@@ -122,6 +122,8 @@ jobs:
         run: cargo build --workspace --no-default-features
       - name: Build with the backend feature
         run: cargo build --workspace --features backend
+      - name: Test HTTP streaming
+        run: cargo test -p rattlekit --features http
 
   # End to end: the host builds, embeds the UI, and runs until killed. The
   # smoke stage opens a window, so it needs a display.

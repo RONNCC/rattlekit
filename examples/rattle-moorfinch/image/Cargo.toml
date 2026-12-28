@@ -1,0 +1,18 @@
+[package]
+name = "moorfinch-image"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "image"
+path = "main.rs"
+
+[features]
+# `http` is what lets the app call a model.
+gui = ["rattlekit/wry", "rattlekit/http"]
+
+[dependencies]
+rattlekit = { path = "../../../crates/rattlekit", default-features = false }
+
+[workspace]

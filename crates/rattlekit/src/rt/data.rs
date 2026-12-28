@@ -105,6 +105,12 @@ impl Json {
         flag_at(&json.0, key)
     }
 
+    /// The value under `key`, to walk into nested objects; `null` if there is
+    /// none.
+    pub fn get(json: &Self, key: &str) -> Self {
+        Json(json.0.get(key).cloned().unwrap_or(Value::Null))
+    }
+
     /// The number of items in an array or keys in an object.
     pub fn len(json: &Self) -> usize {
         match &json.0 {
