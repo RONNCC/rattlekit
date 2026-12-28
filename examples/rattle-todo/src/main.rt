@@ -4,9 +4,8 @@
 
 #![dialect(Rust)]
 
+#[macro_use]
 mod ui;
-
-use std::thread;
 
 struct Item {
     id: i64,
@@ -64,34 +63,17 @@ fn save(store: &mut ui::Store, model: &Model) {
 }
 
 fn item_row(item: &Item) -> ui::View {
-    let mut row = ui::row();
-    ui::key_number(&mut row, item.id);
     let mut check = ui::checkbox("done", item.title.as_str(), item.done, "toggle");
     ui::set_value_number(&mut check, item.id);
-    ui::add(&mut row, check);
-    ui::add(&mut row, ui::spacer());
     let mut delete = ui::danger_button("Delete", "delete");
     ui::set_value_number(&mut delete, item.id);
-    ui::add(&mut row, delete);
+    let mut row = row![check, ui::spacer(), delete];
+    ui::key_number(&mut row, item.id);
     row
 }
 
 fn view(model: &Model) -> ui::View {
-    let mut page = ui::column();
-    ui::add(&mut page, ui::heading("Todo"));
-
-    let mut entry = ui::row();
-    ui::add(&mut entry, ui::input("draft", "", "What needs doing?", "add"));
-    ui::add(&mut entry, ui::primary_button("Add", "add"));
-    ui::add(&mut page, entry);
-
-    let mut tabs = ui::row();
-    ui::add(&mut tabs, ui::tab("All", "show_all", matches!(model.filter, Filter::All)));
-    ui::add(&mut tabs, ui::tab("Open", "show_open", matches!(model.filter, Filter::Open)));
-    ui::add(&mut tabs, ui::tab("Done", "show_done", matches!(model.filter, Filter::Done)));
-    ui::add(&mut page, tabs);
-
-    let mut list = ui::card();
+    let mut list = card![];
     let mut open = 0;
     let mut shown = 0;
     for item in model.items.iter() {
@@ -106,25 +88,30 @@ fn view(model: &Model) -> ui::View {
     if shown == 0 {
         ui::add(&mut list, ui::muted("Nothing here."));
     }
-    ui::add(&mut page, list);
 
-    let mut footer = ui::row();
-    ui::add(&mut footer, ui::counted(open, "left"));
-    ui::add(&mut footer, ui::spacer());
-    ui::add(&mut footer, ui::button("Clear done", "ask_clear"));
-    ui::add(&mut page, footer);
-
-    let mut tools = ui::row();
-    ui::add(&mut tools, ui::button("Paste as item", "paste"));
-    ui::add(&mut tools, ui::button("Copy list", "copy"));
-    ui::add(&mut tools, ui::button("Export…", "export"));
-    ui::add(&mut page, tools);
+    let mut page = col![
+        ui::heading("Todo"),
+        row![
+            ui::input("draft", "", "What needs doing?", "add"),
+            ui::primary_button("Add", "add"),
+        ],
+        row![
+            ui::tab("All", "show_all", matches!(model.filter, Filter::All)),
+            ui::tab("Open", "show_open", matches!(model.filter, Filter::Open)),
+            ui::tab("Done", "show_done", matches!(model.filter, Filter::Done)),
+        ],
+        list,
+        row![ui::counted(open, "left"), ui::spacer(), ui::button("Clear done", "ask_clear")],
+        row![
+            ui::button("Paste as item", "paste"),
+            ui::button("Copy list", "copy"),
+            ui::button("Export…", "export"),
+        ],
+    ];
 
     if model.confirming {
         let mut dialog = ui::modal("Clear finished items?");
-        let mut buttons = ui::row();
-        ui::add(&mut buttons, ui::button("Keep them", "cancel"));
-        ui::add(&mut buttons, ui::danger_button("Clear", "clear"));
+        let buttons = row![ui::button("Keep them", "cancel"), ui::danger_button("Clear", "clear")];
         ui::add(&mut dialog, buttons);
         ui::add(&mut page, dialog);
     }
@@ -226,31 +213,34 @@ fn update(app: &mut ui::App, model: &mut Model, command: &ui::Command) -> bool {
     false
 }
 
-fn serve(mut app: ui::App) {
-    let mut store = ui::open_store("com.example.rattle-todo");
-    let mut model = load(&store);
-    ui::render(&mut app, view(&model));
-    while ui::wait(&mut app) {
-        let command = ui::next(&mut app);
-        if update(&mut app, &mut model, &command) {
-            save(&mut store, &model);
+struct Todo {
+    store: ui::Store,
+    model: Model,
+}
+
+impl ui::Program for Todo {
+    fn view(&self) -> ui::View {
+        view(&self.model)
+    }
+
+    fn update(&mut self, app: &mut ui::App, command: &ui::Command) {
+        if update(app, &mut self.model, command) {
+            save(&mut self.store, &self.model);
         }
-        ui::render(&mut app, view(&model));
+    }
+
+    fn setup(&self, app: &mut ui::App) {
+        ui::set_size(app, 560, 620);
+        ui::set_min_size(app, 380, 320);
+        ui::shortcut(app, "escape", "cancel");
+        ui::shortcut(app, "ctrl+e", "export");
+        ui::shortcut(app, "ctrl+shift+c", "copy");
+        ui::shortcut(app, "ctrl+shift+v", "paste");
     }
 }
 
 fn main() -> u8 {
-    let mut app = ui::new_app("Todo");
-    ui::set_size(&mut app, 560, 620);
-    ui::set_min_size(&mut app, 380, 320);
-    ui::shortcut(&mut app, "escape", "cancel");
-    ui::shortcut(&mut app, "ctrl+e", "export");
-    ui::shortcut(&mut app, "ctrl+shift+c", "copy");
-    ui::shortcut(&mut app, "ctrl+shift+v", "paste");
-
-    let worker = ui::clone_app(&app);
-    let handle = thread::spawn(move || serve(worker));
-    let ran = ui::run(&mut app);
-    handle.join();
-    if ran { 0 } else { 1 }
+    let store = ui::open_store("com.example.rattle-todo");
+    let model = load(&store);
+    ui::start("Todo", Todo { store, model })
 }

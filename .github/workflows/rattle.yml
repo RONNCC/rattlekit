@@ -187,3 +187,28 @@ jobs:
         with:
           name: rattle-screenshots
           path: shots
+
+  # The README's quick start, command by command, on a machine that has never
+  # had Rattle: no restored compiler and no checkout in the app's way.
+  quickstart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install what the README says, and a screen to look at
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev gh
+          sudo apt-get install -y xvfb xdotool imagemagick
+      - name: cargo install
+        run: cargo install --git "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --rev "$GITHUB_SHA" rattlekit-cli
+      - name: setup, init, dev and bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: xvfb-run -a -s "-screen 0 1280x800x24" scripts/rattle-quickstart.sh shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rattle-quickstart-screenshot
+          path: shots

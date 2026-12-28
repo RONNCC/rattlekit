@@ -1,10 +1,73 @@
 # RattleKit
 
-Build small desktop apps with Rust, the OS's own webview, and [Rattle](https://github.com/anthropics/rattle).
+Small desktop apps written in [Rattle](https://github.com/anthropics/rattle), with no HTML or JavaScript. This is a whole app:
 
-RattleKit is a framework in the spirit of Tauri. You write the app in Rattle: state, screen and logic, with built-in widgets and no HTML or JavaScript. A Rust library underneath draws the window and the OS webview. See [Writing apps in Rattle](docs/RATTLE.md). The same runtime also takes Rust apps with an HTML frontend.
+```rattle
+#![dialect(Rust)]
+
+#[macro_use]
+mod ui;
+
+struct Counter {
+    count: i64,
+}
+
+impl ui::Program for Counter {
+    fn view(&self) -> ui::View {
+        col![
+            ui::heading("hello"),
+            ui::number(self.count),
+            row![ui::button("-1", "less"), ui::primary_button("+1", "more")],
+        ]
+    }
+
+    fn update(&mut self, _app: &mut ui::App, command: &ui::Command) {
+        if ui::is(command, "more") {
+            self.count += 1;
+        } else if ui::is(command, "less") {
+            self.count -= 1;
+        }
+    }
+}
+
+fn main() -> u8 {
+    ui::start("hello", Counter { count: 0 })
+}
+```
+
+![The counter app in its window](docs/images/counter.png)
+
+You give it your state, a `view` that draws it and an `update` for what the user does. RattleKit opens the window and redraws after each update.
 
 > Status: **0.0.1, early work**. APIs change without notice.
+
+## Quick start
+
+On x86-64 Linux (tested on Ubuntu 24.04), with [Rust](https://rustup.rs) installed:
+
+```sh
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev gh
+gh auth login      # GitHub only gives the compiler download to a signed-in user
+cargo install --git https://github.com/RONNCC/rattlekit rattlekit-cli
+rattlekit setup    # once: installs the Rattle compiler, about 100 MB
+rattlekit init hello
+cd hello
+rattlekit dev      # opens the window, and rebuilds it when you save
+```
+
+`rattlekit bundle` then makes a `.deb` to install elsewhere.
+
+## Compared with Tauri and Electron
+
+| | RattleKit | Tauri | Electron |
+|---|---|---|---|
+| You write | Rattle | HTML and JavaScript, plus Rust | HTML and JavaScript |
+| Apps run on | x86-64 Linux | Linux, macOS, Windows, mobile | Linux, macOS, Windows |
+| Screens | built-in widgets, or your own HTML | any web framework | any web framework |
+| Menus, tray, notifications, several windows | not yet | yes | yes |
+| Installers | `.deb` | most formats | most formats |
+
+If you need macOS or Windows, or a web front end, use Tauri or Electron. RattleKit is for writing the app itself in Rattle. It also runs Rust apps with an HTML front end (`rattlekit init --rust`), which is what the measurements below are about.
 
 **[The site](https://ronncc.github.io/rattlekit/)** · [Writing apps in Rattle](docs/RATTLE.md) · [Getting started](docs/GETTING_STARTED.md) · [Guides](docs/GUIDES.md) · [Architecture](docs/ARCHITECTURE.md) · [ABI](docs/ABI.md) · [Benchmarks](docs/BENCHMARKS.md)
 

@@ -20,10 +20,12 @@ pub fn run(
     ci: bool,
     rust: bool,
 ) -> Result<(), String> {
+    let given = path.is_some();
     let dir = path.unwrap_or_else(|| PathBuf::from("."));
     let name = match name {
         Some(name) => name,
-        None if ci => default_name(&dir)?,
+        // Given a folder, its name is the app's, as with `cargo new`.
+        None if ci || given => default_name(&dir)?,
         None => prompt_name(&default_name(&dir)?)?,
     };
     // The name is substituted into JSON, TOML and HTML templates unescaped,
@@ -60,10 +62,10 @@ pub fn run(
         );
     }
     if !rust {
-        println!("next: cd {} && rattlekit dev", dir.display());
-        if let Err(error) = crate::rattle::stage_from_env() {
-            println!("note: {error}");
+        if crate::rattle::stage_from_env().is_err() {
+            println!("next: rattlekit setup   (once, to install the Rattle compiler)");
         }
+        println!("next: cd {} && rattlekit dev", dir.display());
     }
     Ok(())
 }
