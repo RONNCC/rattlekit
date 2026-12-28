@@ -56,7 +56,9 @@ start() {
   [ -x "$binary" ] || fail "$1: no executable at $binary"
   (cd "$2" && exec "$binary") > "$work/$1.log" 2>&1 &
   app=$!
-  wait_for grep -q "page asked for /index.html" "$work/$1.log" || fail "$1: the page never loaded"
+  # On a machine with no desktop, opening the window waits several seconds for
+  # a theme service that is not there.
+  wait_for grep -qE "page asked for /(index.html)?: 200" "$work/$1.log" || fail "$1: the page never loaded"
   sleep 3
   kill -0 "$app" 2> /dev/null || fail "$1 exited on start"
 }
@@ -69,6 +71,9 @@ stop() {
 
 shot() {
   import -window root "$shots/$1.png"
+  echo "---- screen $1 (base64 jpg)"
+  import -window root -crop 820x660+0+0 -resize 75% -quality 55 jpg:- | base64 -w 200
+  echo "---- end of screen"
 }
 
 # The page calls Rattle on load; the reply and event are logged.
