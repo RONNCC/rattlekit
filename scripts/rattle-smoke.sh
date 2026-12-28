@@ -96,7 +96,7 @@ shot todo
 printf 'from the clipboard' | xclip -selection clipboard -i > /dev/null 2>&1
 xdotool key ctrl+shift+v
 wait_for grep -q "from the clipboard" "$XDG_DATA_HOME/com.example.rattle-todo/store.json" || fail "rattle-todo: nothing was pasted"
-copied() { xclip -selection clipboard -o | grep -q "\[ \] written by CI"; }
+copied() { xclip -selection clipboard -o | grep "\[ \] written by CI" > /dev/null; }
 xdotool key ctrl+shift+c
 wait_for copied || fail "rattle-todo: the list was not copied"
 xdotool key ctrl+e
@@ -123,7 +123,9 @@ stop
 # goes that far.
 (cd "$work/fresh" && rattlekit bundle)
 deb=("$work"/fresh/target/bundle/fresh_*.deb)
-dpkg-deb -c "${deb[0]}" | grep -q "usr/bin/fresh$" || fail "fresh: no executable in the package"
+# grep reads the whole listing: with `pipefail`, `grep -q` leaving early fails
+# the pipeline.
+dpkg-deb -c "${deb[0]}" | grep "usr/bin/fresh$" > /dev/null || fail "fresh: no executable in the package"
 if [ -n "${CI:-}" ]; then
   sudo -n apt-get install -y "${deb[0]}"
   name=installed
