@@ -40,6 +40,8 @@ pub enum Command {
     },
     /// Build the app for release.
     Build,
+    /// Build the app and package it as a Linux `.deb`.
+    Bundle,
     /// Check the development environment.
     Doctor,
 }

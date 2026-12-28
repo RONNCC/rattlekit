@@ -1,7 +1,7 @@
 //! Production build command.
 
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::dev::{ensure_backend, exit_like, Error};
@@ -9,14 +9,31 @@ use crate::info::{load_config, require_frontend, require_tool, run_hook};
 
 const RUST_INSTALL: &str = "https://rustup.rs";
 
+/// What a release build produced.
+pub struct Built {
+    pub config_path: PathBuf,
+    pub config: rattlekit_config::Config,
+    pub binaries: Vec<PathBuf>,
+}
+
 /// Build the app for release.
 pub fn run() -> Result<(), Error> {
+    for binary in release()?.binaries {
+        println!("built {}", binary.display());
+    }
+    Ok(())
+}
+
+pub fn release() -> Result<Built, Error> {
     let (config_path, config) = load_config()?;
     let project = config_path.parent().unwrap_or(Path::new("."));
     if crate::rattle::is_project(project) {
         let binary = crate::rattle::build(project, &config)?;
-        println!("built {}", binary.display());
-        return Ok(());
+        return Ok(Built {
+            config_path,
+            config,
+            binaries: vec![binary],
+        });
     }
     let host = project.join("host");
 
@@ -66,15 +83,16 @@ pub fn run() -> Result<(), Error> {
     let mut binaries = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines() {
-            binaries.extend(executable(&line.map_err(failed)?));
+            binaries.extend(executable(&line.map_err(failed)?).map(PathBuf::from));
         }
     }
     exit_like(child.wait().map_err(failed)?, "cargo build --release")?;
 
-    for binary in binaries {
-        println!("built {binary}");
-    }
-    Ok(())
+    Ok(Built {
+        config_path,
+        config,
+        binaries,
+    })
 }
 
 /// The path of the executable one line of cargo's JSON output reports, if any.

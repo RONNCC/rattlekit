@@ -69,6 +69,24 @@ extern "Rust" {
     #[rust_name = "App::is_closed"]
     pub fn is_closed(app: &App) -> bool;
 
+    // File dialogs and the clipboard. Each answer arrives as a command, so
+    // nothing blocks; `false` means no window is open yet. Read and write the
+    // chosen file with `std::fs`.
+
+    /// `action` arrives with the chosen path as its value, or "" if cancelled.
+    #[rust_name = "App::open_file"]
+    pub fn open_file(app: &mut App, action: &str) -> bool;
+    /// As `open_file`, suggesting the file name `name`.
+    #[rust_name = "App::save_file"]
+    pub fn save_file(app: &mut App, name: &str, action: &str) -> bool;
+    #[rust_name = "App::open_folder"]
+    pub fn open_folder(app: &mut App, action: &str) -> bool;
+    #[rust_name = "App::copy_text"]
+    pub fn copy_text(app: &mut App, text: &str) -> bool;
+    /// `action` arrives with the clipboard's text as its value.
+    #[rust_name = "App::paste_text"]
+    pub fn paste_text(app: &mut App, action: &str) -> bool;
+
     // Commands and events.
 
     /// Blocks until there is a command; `false` once the app has closed.

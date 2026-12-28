@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 default = ["wry"]
-wry = ["dep:rattlekit-runtime-wry", "dep:getrandom"]
+wry = ["dep:rattlekit-runtime-wry", "dep:getrandom", "dep:gtk"]
 # Links a Rattle backend over the C ABI in abi/rattlekit.h (Linux only).
 backend = []
 
@@ -24,6 +24,10 @@ thiserror = "2"
 glob = "0.3"
 percent-encoding = "2"
 getrandom = { version = "0.3", optional = true }
+
+# File dialogs and the clipboard for Rattle apps; the webview already uses GTK.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }

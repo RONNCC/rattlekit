@@ -26,6 +26,7 @@ rattlekit dev
 
 ```sh
 rattlekit build
+rattlekit bundle   # Debian and Ubuntu: a .deb in target/bundle/
 ```
 
 ## Host dependencies

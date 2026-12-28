@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds every Rattle app with the CLI and drives each one in a real window.
-# Needs RATTLE_STAGE, a display (xvfb-run), xdotool, ImageMagick and
+# Needs RATTLE_STAGE, a display (xvfb-run), xdotool, xclip, ImageMagick and
 # `rattlekit` on PATH.
 #
 #   scripts/rattle-smoke.sh SCREENSHOT_FOLDER
@@ -84,7 +84,8 @@ shot hello
 wait_for grep -q "replied + emitted tick" "$work/rattle-hello.log" || fail "rattle-hello: no IPC round trip"
 stop
 
-# Type an item, press Enter, and find it in the saved data.
+# Type an item, press Enter, and find it in the saved data. Then go through
+# the clipboard both ways and through the save dialog.
 start rattle-todo "$root/examples/rattle-todo"
 xdotool mousemove 120 82 click 1
 xdotool type --delay 30 "written by CI"
@@ -92,6 +93,20 @@ xdotool key Return
 wait_for grep -q "written by CI" "$XDG_DATA_HOME/com.example.rattle-todo/store.json" || fail "rattle-todo: the item was not saved"
 sleep 1
 shot todo
+printf 'from the clipboard' | xclip -selection clipboard -i > /dev/null 2>&1
+xdotool key ctrl+shift+v
+wait_for grep -q "from the clipboard" "$XDG_DATA_HOME/com.example.rattle-todo/store.json" || fail "rattle-todo: nothing was pasted"
+copied() { xclip -selection clipboard -o | grep "\[ \] written by CI" > /dev/null; }
+xdotool key ctrl+shift+c
+wait_for copied || fail "rattle-todo: the list was not copied"
+xdotool key ctrl+e
+wait_for xdotool search --name "^Save file$" > /dev/null || fail "rattle-todo: no save dialog"
+sleep 2
+shot save-dialog
+xdotool key ctrl+a
+xdotool type --delay 30 "$work/export.txt"
+xdotool key Return
+wait_for grep -q "from the clipboard" "$work/export.txt" || fail "rattle-todo: the list was not exported"
 stop
 
 # What `rattlekit init` writes has to build and run.
@@ -103,5 +118,21 @@ wait_for grep -q 'command "rk_view"' "$work/fresh.log" || fail "fresh: the page 
 sleep 1
 shot fresh
 stop
+
+# The package has to hold a working app. Installing it needs root, so only CI
+# goes that far.
+(cd "$work/fresh" && rattlekit bundle)
+deb=("$work"/fresh/target/bundle/fresh_*.deb)
+# grep reads the whole listing: with `pipefail`, `grep -q` leaving early fails
+# the pipeline.
+dpkg-deb -c "${deb[0]}" | grep "usr/bin/fresh$" > /dev/null || fail "fresh: no executable in the package"
+if [ -n "${CI:-}" ]; then
+  sudo -n apt-get install -y "${deb[0]}"
+  name=installed
+  (cd / && exec /usr/bin/fresh) > "$work/installed.log" 2>&1 &
+  app=$!
+  wait_for grep -q 'command "rk_view"' "$work/installed.log" || fail "the installed app never asked for its screen"
+  stop
+fi
 
 echo "Rattle apps OK"

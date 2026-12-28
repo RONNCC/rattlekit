@@ -67,7 +67,7 @@ Backend exports `rattlekit_app_init`, `rattlekit_app_shutdown`, `rattlekit_dispa
 
 ## What 0.0.1 deliberately does NOT have
 
-Remote origins, scope validation, JSON5/TOML config, dev server, file watcher/HMR, bundling/installers, tray/menus/dialogs, mobile, updater, plugins, TS type generation. Each is P1/P2. No dev HTTP server: assets always go through the custom protocol.
+Remote origins, scope validation, JSON5/TOML config, dev server, file watcher/HMR, installers beyond `.deb`, tray/menus, mobile, updater, plugins, TS type generation. Each is P1/P2. No dev HTTP server: assets always go through the custom protocol.
 
 ## Platform support
 
