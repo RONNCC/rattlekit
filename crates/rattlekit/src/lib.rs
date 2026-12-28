@@ -29,5 +29,14 @@ pub use rattlekit_runtime::WindowAction;
 pub use serde;
 pub use serde_json;
 
+/// Writes `message` to stderr when `RATTLEKIT_LOG` is set: which files the
+/// page loaded and which commands arrived, for finding out why a window stays
+/// blank.
+pub(crate) fn trace(message: std::fmt::Arguments<'_>) {
+    if std::env::var_os("RATTLEKIT_LOG").is_some() {
+        eprintln!("rattlekit: {message}");
+    }
+}
+
 /// Result alias for fallible RattleKit operations.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

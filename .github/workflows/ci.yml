@@ -77,7 +77,7 @@ jobs:
       - name: Install the CLI
         run: cargo install --path crates/rattlekit-cli
       - name: Scaffold an app
-        run: rattlekit init smoke-app --name smoke --ci
+        run: rattlekit init smoke-app --name smoke --ci --rust
       - name: Build the generated host
         working-directory: smoke-app/host
         # The generated host pins the released git tag, so patch the framework
@@ -103,6 +103,9 @@ jobs:
             crates/rattlekit-cli/templates/app/rattlekit.json > "$RUNNER_TEMP/template.json"
           check-jsonschema --schemafile schema/rattlekit.schema.json \
             examples/*/rattlekit.json "$RUNNER_TEMP/template.json"
+          sed -e 's/{{name}}/smoke/g' -e 's/{{version}}/0.0.1/g' \
+            crates/rattlekit-cli/templates/rattle/rattlekit.json > "$RUNNER_TEMP/rattle.json"
+          check-jsonschema --schemafile schema/rattlekit.schema.json "$RUNNER_TEMP/rattle.json"
 
   # Headless (no wry) and backend builds: the wry default hides code that only
   # compiles without it, and the backend ABI is Linux-only.

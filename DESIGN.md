@@ -2,6 +2,10 @@
 
 Tauri-like desktop framework for Rattle. Rust host (tao/wry) owns the window and webview; the app backend is a Rattle static library linked over a C ABI (`abi/rattlekit.h`). Version 0.0.1 until the first working build, 0.1 after.
 
+## Rattle apps
+
+A Rattle app links the `rattlekit` library through `extern "Rust"` (`crates/rattlekit/src/rt`): Rattle owns the state and the main function, renders a widget tree, and reads one command per user action. `rattlekit build` compiles and joins the two without Bazel. The C ABI described below predates this and is not what `init` writes. See [docs/RATTLE.md](docs/RATTLE.md).
+
 ## Why these pieces (from research)
 
 Small hosts (pywebview, Neutralino, Wails) converge on: static asset server + one JSON envelope + method-name dispatch table + injected JS bridge. Tauri's extra layers (plugin ACL, isolation, runtime authority) exist for multi-window plugin ecosystems; 0.0.1 keeps only what guards against frontend compromise: local-only origin, default-deny command allowlist, strict CSP.

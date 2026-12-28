@@ -392,6 +392,7 @@ impl App {
                     );
                     return;
                 }
+                crate::trace(format_args!("message from window {:?}", message.window));
                 if let Some(pool) = &pool {
                     if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
                         eprintln!("rattlekit: worker pool closed, ipc message dropped");
@@ -517,6 +518,7 @@ pub type WebviewFactory =
 /// Resolves window labels to runtime ids and forwards window operations to
 /// the runtime.
 #[cfg(feature = "wry")]
+#[derive(Clone)]
 pub struct AppHandle {
     handle: RuntimeHandle,
     windows: Arc<Mutex<HashMap<String, WindowId>>>,
@@ -780,7 +782,7 @@ fn identifier() -> Option<String> {
 /// Linux honors `XDG_DATA_HOME` (falling back to `~/.local/share`), macOS uses
 /// `~/Library/Application Support`, Windows `%APPDATA%`. `None` when the
 /// platform variable and home directory are both missing.
-fn data_dir(identifier: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn data_dir(identifier: &str) -> Option<std::path::PathBuf> {
     data_dir_from(
         identifier,
         std::env::var_os("XDG_DATA_HOME"),
@@ -1105,6 +1107,7 @@ fn serve(
         .map_or((rest, "/"), |(host, path)| (host, path));
     let local = assets::AssetRequest::new(request.method, host, format!("/{path}"));
     let response = assets::handle(&local, resolver, config);
+    crate::trace(format_args!("page asked for /{path}: {}", response.status));
     rattlekit_runtime::AssetResponse {
         status: response.status,
         headers: response.headers,

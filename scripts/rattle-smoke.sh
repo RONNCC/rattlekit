@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Builds every Rattle app with the CLI and drives each one in a real window.
+# Needs RATTLE_STAGE, a display (xvfb-run), xdotool, ImageMagick and
+# `rattlekit` on PATH.
+#
+#   scripts/rattle-smoke.sh SCREENSHOT_FOLDER
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+shots=$(mkdir -p "${1:?usage: rattle-smoke.sh SCREENSHOT_FOLDER}" && cd "$1" && pwd)
+work=$(mktemp -d)
+export XDG_DATA_HOME=$work/data
+# The library says what the page loaded and which commands arrived.
+export RATTLEKIT_LOG=1
+app=
+name=
+
+# What can still be learnt from a failed run: the app's output, its processes,
+# where each of its threads is, and the screen.
+diagnose() {
+  echo "---- output of $name"
+  cat "$work/$name.log" || true
+  echo "---- processes"
+  ps -ef --forest | grep -vE 'ps -ef|grep' | grep -iE "webkit|$name" || true
+  if command -v gdb > /dev/null && kill -0 "$app" 2> /dev/null; then
+    echo "---- threads"
+    sudo -n gdb -p "$app" -batch -ex 'set pagination off' -ex 'thread apply all bt 14' 2>&1 | tail -80 || true
+  fi
+  # The log is the one thing that can be read from outside the runner.
+  import -window root -resize 400x -quality 40 "$work/screen.jpg" || return 0
+  echo "---- screen (base64 jpg)"
+  base64 -w 200 "$work/screen.jpg"
+  echo "---- end of screen"
+}
+
+fail() {
+  echo "FAIL: $*" >&2
+  [ -z "$name" ] || diagnose
+  exit 1
+}
+
+# wait_for COMMAND..: retries for up to two minutes.
+wait_for() {
+  for _ in $(seq 240); do
+    "$@" 2> /dev/null && return
+    sleep 0.5
+  done
+  return 1
+}
+
+# start NAME PROJECT: builds the app, then runs it until `stop`.
+start() {
+  name=$1
+  (cd "$2" && rattlekit build)
+  local binary=$2/target/rattle/$1
+  [ -x "$binary" ] || fail "$1: no executable at $binary"
+  (cd "$2" && exec "$binary") > "$work/$1.log" 2>&1 &
+  app=$!
+  # On a machine with no desktop, opening the window can wait half a minute for
+  # theme and accessibility services that never start.
+  local started=$SECONDS
+  wait_for grep -qE "page asked for /(index.html)?: 200" "$work/$1.log" || fail "$1: the page never loaded"
+  echo "$1: the page loaded after $((SECONDS - started))s"
+  sleep 3
+  kill -0 "$app" 2> /dev/null || fail "$1 exited on start"
+}
+
+stop() {
+  kill -0 "$app" 2> /dev/null || fail "the app stopped by itself"
+  kill "$app"
+  wait "$app" || true
+}
+
+shot() {
+  import -window root "$shots/$1.png"
+  echo "---- screen $1 (base64 jpg)"
+  import -window root -crop 820x660+0+0 -resize 75% -quality 55 jpg:- | base64 -w 200
+  echo "---- end of screen"
+}
+
+# The page calls Rattle on load; the reply and event are logged.
+start rattle-hello "$root/examples/rattle-hello"
+shot hello
+wait_for grep -q "replied + emitted tick" "$work/rattle-hello.log" || fail "rattle-hello: no IPC round trip"
+stop
+
+# Type an item, press Enter, and find it in the saved data.
+start rattle-todo "$root/examples/rattle-todo"
+xdotool mousemove 120 82 click 1
+xdotool type --delay 30 "written by CI"
+xdotool key Return
+wait_for grep -q "written by CI" "$XDG_DATA_HOME/com.example.rattle-todo/store.json" || fail "rattle-todo: the item was not saved"
+sleep 1
+shot todo
+stop
+
+# What `rattlekit init` writes has to build and run.
+rattlekit init "$work/fresh" --name fresh --ci
+# Test this checkout's library, not the commit the template pins.
+sed -i "s|^rattlekit = { git = [^}]*}|rattlekit = { path = \"$root/crates/rattlekit\", default-features = false }|" "$work/fresh/image/Cargo.toml"
+start fresh "$work/fresh"
+wait_for grep -q 'command "rk_view"' "$work/fresh.log" || fail "fresh: the page never asked for its screen"
+sleep 1
+shot fresh
+stop
+
+echo "Rattle apps OK"

@@ -1,0 +1,18 @@
+[package]
+name = "{{name}}-image"
+version = "{{version}}"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "image"
+path = "main.rs"
+
+[features]
+gui = ["rattlekit/wry"]
+
+[dependencies]
+rattlekit = { git = "https://github.com/RONNCC/rattlekit", {{pin}}, default-features = false }
+
+# Its own workspace root, so the app builds inside another Cargo workspace.
+[workspace]

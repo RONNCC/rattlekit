@@ -239,26 +239,23 @@ pub fn run() -> Result<(), String> {
     println!("OS:    {}", std::env::consts::OS);
     println!("Arch:  {}", std::env::consts::ARCH);
 
-    let tools = [
-        ("rustc", "--version"),
-        ("cargo", "--version"),
-        ("rattle", "--version"),
-    ];
+    let tools = [("rustc", "--version"), ("cargo", "--version")];
     let mut problems = 0;
     let mut optional_missing = 0;
     for (tool, flag) in tools {
         match tool_version(tool, flag) {
             Some(version) => println!("✔ {tool} {version}"),
             None => {
-                // `rattle` and `bazel` are optional; the Rust tools are not.
-                if tool == "cargo" || tool == "rustc" {
-                    println!("✘ {tool} MISSING");
-                    problems += 1;
-                } else {
-                    println!("✘ {tool} MISSING (optional, x86-64 Linux Rattle backend)");
-                    optional_missing += 1;
-                }
+                println!("✘ {tool} MISSING");
+                problems += 1;
             }
+        }
+    }
+    match crate::rattle::stage_from_env() {
+        Ok(stage) => println!("✔ rattle {}", stage.join("rattle").display()),
+        Err(error) => {
+            println!("✘ rattle MISSING (needed for Rattle apps): {error}");
+            optional_missing += 1;
         }
     }
 
@@ -275,11 +272,14 @@ pub fn run() -> Result<(), String> {
         }
         ConfigState::Loaded(path, config) => {
             println!("config: {}", path.display());
-            match require_frontend(&path, &config) {
-                Ok(frontend) => println!("✔ frontendDist: {}", frontend.display()),
-                Err(error) => {
-                    println!("✘ {error}");
-                    problems += 1;
+            // A Rattle app draws its own screen: it has no frontend folder.
+            if !path.parent().is_some_and(crate::rattle::is_project) {
+                match require_frontend(&path, &config) {
+                    Ok(frontend) => println!("✔ frontendDist: {}", frontend.display()),
+                    Err(error) => {
+                        println!("✘ {error}");
+                        problems += 1;
+                    }
                 }
             }
         }

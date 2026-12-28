@@ -3,19 +3,22 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::templates::TEMPLATES;
+use crate::templates::{RATTLE_TEMPLATES, TEMPLATES};
 
 /// Placeholder for the app name in every template file.
 const NAME: &str = "{{name}}";
 /// Placeholder for the git reference the generated host pins.
 const PIN: &str = "{{pin}}";
+/// Placeholder for the framework version.
+const VERSION: &str = "{{version}}";
 
-/// Write the app template tree into `path`.
+/// Write the app template tree into `path`: a Rattle app, or a Rust one.
 pub fn run(
     path: Option<PathBuf>,
     name: Option<String>,
     force: bool,
     ci: bool,
+    rust: bool,
 ) -> Result<(), String> {
     let dir = path.unwrap_or_else(|| PathBuf::from("."));
     let name = match name {
@@ -30,7 +33,8 @@ pub fn run(
 
     let rev = option_env!("RATTLEKIT_REV");
     let pin = pin(env!("CARGO_PKG_VERSION"), rev);
-    for (rel, contents) in TEMPLATES {
+    let templates = if rust { TEMPLATES } else { RATTLE_TEMPLATES };
+    for (rel, contents) in templates {
         let file = dir.join(rel);
         // `--force` into an existing repository must not drop its ignore
         // rules: that is how secrets get committed.
@@ -41,15 +45,25 @@ pub fn run(
             fs::create_dir_all(parent)
                 .map_err(|e| format!("could not create `{}`: {e}", parent.display()))?;
         }
-        fs::write(&file, contents.replace(NAME, &name).replace(PIN, &pin))
+        let contents = contents
+            .replace(NAME, &name)
+            .replace(PIN, &pin)
+            .replace(VERSION, env!("CARGO_PKG_VERSION"));
+        fs::write(&file, contents)
             .map_err(|e| format!("could not write `{}`: {e}", file.display()))?;
     }
 
     println!("created `{name}` in {}", dir.display());
     if let Some(rev) = rev {
         println!(
-            "note: unreleased CLI: host/Cargo.toml pins commit {rev}, which must be pushed to GitHub"
+            "note: unreleased CLI: the app pins RattleKit commit {rev}, which must be pushed to GitHub"
         );
+    }
+    if !rust {
+        println!("next: cd {} && rattlekit dev", dir.display());
+        if let Err(error) = crate::rattle::stage_from_env() {
+            println!("note: {error}");
+        }
     }
     Ok(())
 }
@@ -150,14 +164,14 @@ mod tests {
     fn refuses_non_empty_dir_without_force() {
         let dir = temp_dir("nonempty");
         fs::write(dir.join("keep.txt"), "mine").unwrap();
-        let err = run(Some(dir.clone()), Some("app".into()), false, true).unwrap_err();
+        let err = run(Some(dir.clone()), Some("app".into()), false, true, true).unwrap_err();
         assert!(err.contains("is not empty"), "{err}");
         assert!(err.contains("--force"), "{err}");
         // Nothing was written or overwritten.
         assert_eq!(fs::read_to_string(dir.join("keep.txt")).unwrap(), "mine");
         assert!(!dir.join("rattlekit.json").exists());
 
-        run(Some(dir.clone()), Some("app".into()), true, true).unwrap();
+        run(Some(dir.clone()), Some("app".into()), true, true, true).unwrap();
         assert!(dir.join("rattlekit.json").exists());
         assert_eq!(fs::read_to_string(dir.join("keep.txt")).unwrap(), "mine");
         fs::remove_dir_all(&dir).unwrap();
@@ -167,7 +181,7 @@ mod tests {
     fn rejects_a_name_that_breaks_a_template() {
         let dir = temp_dir("bad-name");
         for name in ["my\"app", "foo/bar", "a b", ""] {
-            let err = run(Some(dir.clone()), Some(name.into()), false, true).unwrap_err();
+            let err = run(Some(dir.clone()), Some(name.into()), false, true, true).unwrap_err();
             assert!(
                 err.contains("invalid app name") || err.contains("must not be empty"),
                 "{err}"
@@ -181,7 +195,7 @@ mod tests {
     #[test]
     fn writes_template_tree_with_name() {
         let dir = temp_dir("tree");
-        run(Some(dir.clone()), Some("demo".into()), false, true).unwrap();
+        run(Some(dir.clone()), Some("demo".into()), false, true, true).unwrap();
         for (rel, _) in TEMPLATES {
             assert!(dir.join(rel).is_file(), "missing {rel}");
         }
@@ -203,10 +217,24 @@ mod tests {
     }
 
     #[test]
+    fn writes_a_rattle_app_by_default() {
+        let dir = temp_dir("rattle");
+        run(Some(dir.clone()), Some("demo".into()), false, true, false).unwrap();
+        for (rel, _) in RATTLE_TEMPLATES {
+            let text = fs::read_to_string(dir.join(rel)).unwrap();
+            assert!(!text.contains("{{"), "{rel}: {text}");
+        }
+        assert!(crate::rattle::is_project(&dir));
+        let config = rattlekit_config::Config::from_path(dir.join("rattlekit.json")).unwrap();
+        assert_eq!(config.product_name, "demo");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn force_keeps_an_existing_gitignore() {
         let dir = temp_dir("gitignore");
         fs::write(dir.join(".gitignore"), ".env\n").unwrap();
-        run(Some(dir.clone()), Some("app".into()), true, true).unwrap();
+        run(Some(dir.clone()), Some("app".into()), true, true, true).unwrap();
         assert_eq!(
             fs::read_to_string(dir.join(".gitignore")).unwrap(),
             ".env\n"
@@ -219,7 +247,7 @@ mod tests {
         // `dev` used to collide with the placeholder identifier.
         for name in ["dev", "demo"] {
             let dir = temp_dir(&format!("valid-{name}"));
-            run(Some(dir.clone()), Some(name.into()), false, true).unwrap();
+            run(Some(dir.clone()), Some(name.into()), false, true, true).unwrap();
             let config = rattlekit_config::Config::from_path(dir.join("rattlekit.json"))
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(config.product_name, name);

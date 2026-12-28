@@ -5,6 +5,7 @@ mod cli;
 mod dev;
 mod info;
 mod init;
+mod rattle;
 mod templates;
 
 use clap::Parser;
@@ -19,7 +20,8 @@ fn main() {
             name,
             force,
             ci,
-        } => init::run(path, name, force, ci).map_err(dev::Error::from),
+            rust,
+        } => init::run(path, name, force, ci, rust).map_err(dev::Error::from),
         Command::Dev { dev_url } => dev::run(dev_url),
         Command::Build => build::run(),
         Command::Doctor => info::run().map_err(dev::Error::from),

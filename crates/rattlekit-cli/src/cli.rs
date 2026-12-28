@@ -27,6 +27,10 @@ pub enum Command {
         /// Non-interactive: take defaults.
         #[arg(long)]
         ci: bool,
+        /// Write a Rust app instead of a Rattle one (for macOS and Windows,
+        /// where Rattle does not run).
+        #[arg(long)]
+        rust: bool,
     },
     /// Run the app in development mode.
     Dev {

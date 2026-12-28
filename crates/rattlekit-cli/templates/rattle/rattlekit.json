@@ -1,0 +1,6 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/master/schema/rattlekit.schema.json",
+  "productName": "{{name}}",
+  "version": "{{version}}",
+  "identifier": "com.example.{{name}}"
+}
