@@ -39,9 +39,9 @@ fail() {
   exit 1
 }
 
-# wait_for COMMAND..: retries for up to half a minute.
+# wait_for COMMAND..: retries for up to two minutes.
 wait_for() {
-  for _ in $(seq 60); do
+  for _ in $(seq 240); do
     "$@" 2> /dev/null && return
     sleep 0.5
   done
@@ -56,9 +56,11 @@ start() {
   [ -x "$binary" ] || fail "$1: no executable at $binary"
   (cd "$2" && exec "$binary") > "$work/$1.log" 2>&1 &
   app=$!
-  # On a machine with no desktop, opening the window waits several seconds for
-  # a theme service that is not there.
+  # On a machine with no desktop, opening the window can wait half a minute for
+  # theme and accessibility services that never start.
+  local started=$SECONDS
   wait_for grep -qE "page asked for /(index.html)?: 200" "$work/$1.log" || fail "$1: the page never loaded"
+  echo "$1: the page loaded after $((SECONDS - started))s"
   sleep 3
   kill -0 "$app" 2> /dev/null || fail "$1 exited on start"
 }
