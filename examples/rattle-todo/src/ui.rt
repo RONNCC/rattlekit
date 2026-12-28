@@ -40,29 +40,35 @@ fn serve<P: Program>(mut app: App, mut program: P) {
 
 /// Widgets one under the other: `col![heading, button]`.
 macro_rules! col {
-    ($($child:expr),* $(,)?) => {{
-        let mut parent = $crate::ui::column();
-        $($crate::ui::add(&mut parent, $child);)*
-        parent
-    }};
+    ($($child:expr),* $(,)?) => {
+        {
+            let mut parent = $crate::ui::column();
+            $($crate::ui::add(&mut parent, $child);)*
+            parent
+        }
+    };
 }
 
 /// Widgets side by side.
 macro_rules! row {
-    ($($child:expr),* $(,)?) => {{
-        let mut parent = $crate::ui::row();
-        $($crate::ui::add(&mut parent, $child);)*
-        parent
-    }};
+    ($($child:expr),* $(,)?) => {
+        {
+            let mut parent = $crate::ui::row();
+            $($crate::ui::add(&mut parent, $child);)*
+            parent
+        }
+    };
 }
 
 /// Widgets in a bordered box.
 macro_rules! card {
-    ($($child:expr),* $(,)?) => {{
-        let mut parent = $crate::ui::card();
-        $($crate::ui::add(&mut parent, $child);)*
-        parent
-    }};
+    ($($child:expr),* $(,)?) => {
+        {
+            let mut parent = $crate::ui::card();
+            $($crate::ui::add(&mut parent, $child);)*
+            parent
+        }
+    };
 }
 
 #[rust_path = "rattlekit::rt"]

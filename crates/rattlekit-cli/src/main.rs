@@ -7,6 +7,7 @@ mod dev;
 mod info;
 mod init;
 mod rattle;
+mod setup;
 mod templates;
 
 use clap::Parser;
@@ -26,6 +27,7 @@ fn main() {
         Command::Dev { dev_url } => dev::run(dev_url),
         Command::Build => build::run(),
         Command::Bundle => bundle::run(),
+        Command::Setup { from, force } => setup::run(from, force),
         Command::Doctor => info::run().map_err(dev::Error::from),
     };
     if let Err(error) = result {

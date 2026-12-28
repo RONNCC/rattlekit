@@ -6,18 +6,27 @@ thing the user does comes back to you as a command. No HTML or JavaScript is
 needed.
 
 ```sh
+rattlekit setup    # once per machine: installs the Rattle compiler
 rattlekit init my-app && cd my-app
-export RATTLE_STAGE=/path/to/rattle/rattle/build/stage2
-rattlekit dev      # build and open the window
+rattlekit dev      # build and open the window, again after each save in src/
 rattlekit build    # leave the executable in target/rattle/
 rattlekit bundle   # package it as a .deb in target/bundle/
 ```
 
 ## The toolchain
 
-Rattle publishes no releases and runs on **x86-64 Linux with AVX2 only**, so
-the compiler is built from source once. That takes about six hours on four
-cores and 16 GiB of memory:
+Rattle publishes no releases and runs on **x86-64 Linux with AVX2 only**.
+`rattlekit setup` installs the compiler that this repository's CI builds from
+Rattle's source, without proof checking, into `~/.local/share/rattlekit`. It
+downloads through the [GitHub CLI](https://cli.github.com), because GitHub only
+gives workflow artifacts to a signed-in user (`gh auth login`). Only builds of
+this repository's main branch are accepted.
+
+Without `gh`, download `rattle-compiler` from a
+[Rattle workflow run](https://github.com/RONNCC/rattlekit/actions/workflows/rattle.yml?query=branch%3Amaster)
+in the browser and run `rattlekit setup --from rattle-compiler.zip`.
+
+To build the compiler yourself (about six hours on four cores and 16 GiB):
 
 ```sh
 git clone https://github.com/anthropics/rattle
@@ -26,58 +35,56 @@ rattlekit/scripts/rattle-toolchain.sh rattle 2
 export RATTLE_STAGE=$PWD/rattle/rattle/build/stage2
 ```
 
-Or download the one this repository's CI built (x86-64 Linux, unproved, about
-100 MB), from the `rattle-compiler` artifact of a
-[Rattle workflow run](https://github.com/RONNCC/rattlekit/actions/workflows/rattle.yml):
-
-```sh
-gh run download -R RONNCC/rattlekit -n rattle-compiler
-mkdir rattle-stage && tar -xzf rattle-compiler.tar.gz -C rattle-stage
-export RATTLE_STAGE=$PWD/rattle-stage
-```
-
-`rattlekit doctor` says whether it was found. On macOS or Windows use
-`rattlekit init --rust`, which writes a Rust app on the same runtime.
+`RATTLE_STAGE` wins over what `setup` installed. `rattlekit doctor` says which
+compiler it finds. On macOS or Windows use `rattlekit init --rust`, which
+writes a Rust app on the same runtime.
 
 ## The shape of an app
 
+An app is a type that implements `ui::Program`, handed to `ui::start`:
+
 ```rattle
 #![dialect(Rust)]
-mod ui;
-use std::thread;
 
-fn view(count: i64) -> ui::View {
-    let mut page = ui::column();
-    ui::add(&mut page, ui::number(count));
-    ui::add(&mut page, ui::button("+1", "increment"));
-    page
+#[macro_use]
+mod ui;
+
+struct Counter {
+    count: i64,
 }
 
-fn serve(mut app: ui::App) {
-    let mut count = 0;
-    ui::render(&mut app, view(count));
-    while ui::wait(&mut app) {
-        let command = ui::next(&mut app);
-        if ui::is(&command, "increment") {
-            count += 1;
+impl ui::Program for Counter {
+    fn view(&self) -> ui::View {
+        col![
+            ui::heading("hello"),
+            ui::number(self.count),
+            row![ui::button("-1", "less"), ui::primary_button("+1", "more")],
+        ]
+    }
+
+    fn update(&mut self, _app: &mut ui::App, command: &ui::Command) {
+        if ui::is(command, "more") {
+            self.count += 1;
+        } else if ui::is(command, "less") {
+            self.count -= 1;
         }
-        ui::render(&mut app, view(count));
     }
 }
 
 fn main() -> u8 {
-    let mut app = ui::new_app("Counter");
-    let worker = ui::clone_app(&app);
-    let handle = thread::spawn(move || serve(worker));
-    let ran = ui::run(&mut app);
-    handle.join();
-    if ran { 0 } else { 1 }
+    ui::start("hello", Counter { count: 0 })
 }
 ```
 
-The window needs the main thread, so your loop runs on a second one.
-`ui.rt` is the whole API; `init` writes it, and `rattle shims` checks every
-signature in it against the Rust library.
+- `view` draws the state. `col!`, `row!` and `card!` hold widgets; for a list,
+  make one and `ui::add` to it in a loop.
+- `update` gets one command for each thing the user does.
+- `setup`, which you may leave out, runs before the window opens: size,
+  shortcuts and timers.
+
+`ui.rt` is the whole API, and the code behind `start` and the macros. `init`
+writes it, and `rattle shims` checks every signature in it against the Rust
+library.
 
 ## What there is
 
@@ -87,7 +94,7 @@ signature in it against the Rust library.
 | Text | `heading`, `subheading`, `text`, `muted`, `number`, `counted`, `code`, `badge`, `image` |
 | Controls | `button`, `primary_button`, `danger_button`, `tab`, `input`, `password`, `textarea`, `checkbox`, `select`, `slider`, `progress` |
 | Tables | `table`, `table_row`, `heading_cell`, `cell` |
-| Composing | `add`, `class`, `key`, `set_value`, `disable` |
+| Composing | `col!`, `row!`, `card!`, `add`, `class`, `key`, `set_value`, `disable` |
 | Reading a command | `is`, `value_of`, `text_of`, `int_of`, `float_of`, `flag_of`, `data_of` |
 | Behaviour | `every` (timers), `shortcut`, `toast`, `reset_field` |
 | Window | `set_size`, `set_min_size`, `set_resizable`, `set_title`, `set_fullscreen`, `close` |

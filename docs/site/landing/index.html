@@ -33,8 +33,9 @@
           is built from widgets, and a Rust library draws the window. Rattle runs on x86-64 Linux;
           Rust apps with an HTML frontend run on macOS and Windows too.
         </p>
-        <pre class="install"><code>cargo install --path crates/rattlekit-cli
-rattlekit init my-app &amp;&amp; cd my-app &amp;&amp; rattlekit dev</code></pre>
+        <pre class="install"><code>cargo install --git https://github.com/RONNCC/rattlekit rattlekit-cli
+rattlekit setup
+rattlekit init hello &amp;&amp; cd hello &amp;&amp; rattlekit dev</code></pre>
         <p class="fine">Renders in WKWebView on macOS and WebKitGTK on Linux. No bundled browser.</p>
       </section>
 

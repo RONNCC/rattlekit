@@ -12,7 +12,7 @@ cargo install --path crates/rattlekit-cli
 
 ## Rattle apps
 
-`rattlekit init my-app` writes a Rattle app. Building it needs the Rattle compiler, x86-64 Linux only: see [Writing apps in Rattle](RATTLE.md).
+`rattlekit init my-app` writes a Rattle app. `rattlekit setup` installs the compiler it needs (x86-64 Linux only): see [Writing apps in Rattle](RATTLE.md).
 
 The rest of this page is about **Rust apps**, which run on macOS, Linux and Windows.
 

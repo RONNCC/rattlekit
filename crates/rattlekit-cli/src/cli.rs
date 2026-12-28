@@ -32,6 +32,15 @@ pub enum Command {
         #[arg(long)]
         rust: bool,
     },
+    /// Install the Rattle compiler (once per machine).
+    Setup {
+        /// Install from an already downloaded `rattle-compiler` archive.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Fetch it again even if one is installed.
+        #[arg(long)]
+        force: bool,
+    },
     /// Run the app in development mode.
     Dev {
         /// Frontend dev server URL; overrides `build.devUrl`.

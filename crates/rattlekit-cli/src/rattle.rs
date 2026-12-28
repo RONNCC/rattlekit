@@ -3,7 +3,8 @@
 //! its own rules for Bazel; this is the same steps without it.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::time::SystemTime;
 
 use rattlekit_config::Config;
 
@@ -15,22 +16,42 @@ const LIBRARIES: [&str; 7] = ["core", "os", "access", "heap", "global", "alloc",
 /// The crate name the template's `image/main.rs` expects.
 const CRATE: &str = "app";
 
-const HOW_TO_BUILD: &str = "Rattle has no releases; build it from source with\n  RattleKit's scripts/rattle-toolchain.sh, then set\n  RATTLE_STAGE=<checkout>/rattle/build/stage2";
+const HOW_TO_GET: &str = "run `rattlekit setup` to install it";
 
 /// Whether `project` is a Rattle app rather than a Rust host app.
 pub fn is_project(project: &Path) -> bool {
     project.join("src/main.rt").is_file() && project.join("image/Cargo.toml").is_file()
 }
 
-/// The folder holding the `rattle` executable and the compiled libraries.
-pub fn find_stage(explicit: Option<PathBuf>, on_path: Option<PathBuf>) -> Result<PathBuf, String> {
-    let complete = |dir: &Path| dir.join("rattle").is_file() && dir.join("std.interface").is_file();
+/// Whether `dir` holds a compiler and its libraries.
+pub fn is_stage(dir: &Path) -> bool {
+    dir.join("rattle").is_file() && dir.join("std.interface").is_file()
+}
+
+/// Where `rattlekit setup` puts the compiler.
+pub fn installed_stage() -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let data = absolute("XDG_DATA_HOME").or_else(|| Some(absolute("HOME")?.join(".local/share")));
+    Some(data?.join("rattlekit/compiler"))
+}
+
+/// The folder holding the `rattle` executable and the compiled libraries:
+/// `RATTLE_STAGE`, else beside `rattle` on PATH, else what `setup` installed.
+pub fn find_stage(
+    explicit: Option<PathBuf>,
+    on_path: Option<PathBuf>,
+    installed: Option<PathBuf>,
+) -> Result<PathBuf, String> {
     if let Some(dir) = explicit {
-        return if complete(&dir) {
+        return if is_stage(&dir) {
             Ok(dir)
         } else {
             Err(format!(
-                "RATTLE_STAGE={} has no `rattle` and `std.interface`\n  {HOW_TO_BUILD}",
+                "RATTLE_STAGE={} has no `rattle` and `std.interface`\n  {HOW_TO_GET}",
                 dir.display()
             ))
         };
@@ -40,9 +61,11 @@ pub fn find_stage(explicit: Option<PathBuf>, on_path: Option<PathBuf>) -> Result
         let dir = exe.canonicalize().ok()?.parent()?.to_path_buf();
         [dir.clone(), dir.join("stage5"), dir.join("stage2")]
             .into_iter()
-            .find(|dir| complete(dir))
+            .find(|dir| is_stage(dir))
     });
-    beside.ok_or_else(|| format!("no Rattle compiler found\n  {HOW_TO_BUILD}"))
+    beside
+        .or_else(|| installed.filter(|dir| is_stage(dir)))
+        .ok_or_else(|| format!("no Rattle compiler found\n  {HOW_TO_GET}"))
 }
 
 pub fn stage_from_env() -> Result<PathBuf, String> {
@@ -51,6 +74,7 @@ pub fn stage_from_env() -> Result<PathBuf, String> {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from),
         which::which("rattle").ok(),
+        installed_stage(),
     )
 }
 
@@ -153,7 +177,9 @@ pub fn build(project: &Path, config: &Config) -> Result<PathBuf, Error> {
     )?;
 
     let binary = out.join(binary_name(&config.product_name));
-    let mut command = compiler(&stage, "link", &binary);
+    // Linked beside it and renamed into place, which works while it runs.
+    let linked = out.join("app.linked");
+    let mut command = compiler(&stage, "link", &linked);
     command
         .arg("--unproved")
         .arg("--image")
@@ -162,31 +188,101 @@ pub fn build(project: &Path, config: &Config) -> Result<PathBuf, Error> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("could not make `{}` executable: {e}", binary.display()))?;
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("could not make `{}` executable: {e}", linked.display()))?;
     }
+    std::fs::rename(&linked, &binary)
+        .map_err(|e| format!("could not write `{}`: {e}", binary.display()))?;
     Ok(binary)
 }
 
-/// Builds the app and runs it from the project folder until it exits.
+/// The files under `src/` and when each last changed.
+fn sources(project: &Path) -> Vec<(PathBuf, SystemTime)> {
+    fn visit(dir: &Path, found: &mut Vec<(PathBuf, SystemTime)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // Hidden files are editors' swap and lock files.
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            match entry.metadata() {
+                Ok(data) if data.is_dir() => visit(&path, found),
+                Ok(data) => {
+                    found.extend(data.modified().ok().map(|time| (path, time)));
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(&project.join("src"), &mut found);
+    found.sort();
+    found
+}
+
+/// Builds the app and runs it from the project folder, again after each change
+/// to `src/`, until its window is closed.
 pub fn dev(project: &Path, config: &Config) -> Result<(), Error> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::time::Duration;
 
-    let binary = build(project, config)?;
+    let mut seen = sources(project);
+    let mut binary = Some(build(project, config));
     let interrupted = Arc::new(AtomicBool::new(false));
     let flag = interrupted.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
         .map_err(|e| format!("could not install the signal handler: {e}"))?;
-    let failed = |e| format!("failed to run `{}`: {e}", binary.display());
-    let mut app = spawn_group(Command::new(&binary).current_dir(project)).map_err(failed)?;
+    let mut app: Option<Child> = None;
     while !interrupted.load(Ordering::SeqCst) {
-        if let Some(status) = app.try_wait().map_err(failed)? {
-            return exit_like(status, "the app");
+        // A build that fails leaves the last good one running.
+        match binary.take() {
+            Some(Ok(path)) => {
+                if let Some(old) = app.take() {
+                    stop_group(old);
+                }
+                let child = spawn_group(Command::new(&path).current_dir(project))
+                    .map_err(|e| format!("failed to run `{}`: {e}", path.display()))?;
+                app = Some(child);
+                println!("rattlekit: running; save a file in src/ to rebuild");
+            }
+            Some(Err(error)) => {
+                eprintln!("error: {}", error.message);
+                eprintln!(
+                    "rattlekit: {}; waiting for a change in src/",
+                    if app.is_some() {
+                        "the last good build is still running"
+                    } else {
+                        "nothing to run yet"
+                    }
+                );
+            }
+            None => {}
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        if let Some(child) = app.as_mut() {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|e| format!("could not watch the app: {e}"))?
+            {
+                return exit_like(status, "the app");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let now = sources(project);
+        if now != seen {
+            // Let an editor finish writing.
+            std::thread::sleep(Duration::from_millis(100));
+            seen = sources(project);
+            println!("rattlekit: src/ changed, rebuilding");
+            binary = Some(build(project, config));
+        }
     }
-    stop_group(app);
+    if let Some(child) = app {
+        stop_group(child);
+    }
     Ok(())
 }
 
@@ -200,18 +296,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let stage = root.join("stage2");
         std::fs::create_dir_all(&stage).unwrap();
-        assert!(find_stage(Some(stage.clone()), None)
+        assert!(find_stage(Some(stage.clone()), None, None)
             .unwrap_err()
             .contains("std.interface"));
         for file in ["rattle", "std.interface"] {
             std::fs::write(stage.join(file), "").unwrap();
         }
-        assert_eq!(find_stage(Some(stage.clone()), None).unwrap(), stage);
+        assert_eq!(find_stage(Some(stage.clone()), None, None).unwrap(), stage);
+        assert_eq!(find_stage(None, None, Some(stage.clone())).unwrap(), stage);
         // `rattle` on PATH as build/rattle, with the stage beside it.
         std::fs::write(root.join("rattle"), "").unwrap();
-        let found = find_stage(None, Some(root.join("rattle"))).unwrap();
+        let found = find_stage(None, Some(root.join("rattle")), None).unwrap();
         assert_eq!(found, stage.canonicalize().unwrap());
-        assert!(find_stage(None, None).is_err());
+        assert!(find_stage(None, None, Some(root.join("nowhere"))).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
