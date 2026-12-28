@@ -13,6 +13,10 @@ on:
       - ".github/workflows/rattle.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+
 env:
   # anthropics/rattle, pinned: it is a research preview and changes freely.
   RATTLE_REV: 3237c1496bb7566637d2bacf51c67d8c984d4e56
@@ -34,8 +38,24 @@ jobs:
           path: rattle-upstream/rattle/build/stage2
           key: rattle-stage2-v1-${{ env.RATTLE_REV }}
           lookup-only: true
-      - name: Restore stage 1 work
+      # A branch can't read another branch's cache, but it can read its
+      # artifacts, so a compiler built once serves every branch.
+      - name: Reuse a compiler an earlier run built
         if: steps.done.outputs.cache-hit != 'true'
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/rattle-reuse.sh rattle-upstream/rattle/build/stage2
+      - name: Cache the reused compiler
+        if: steps.reuse.outputs.found == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: rattle-upstream/rattle/build/stage2
+          key: rattle-stage2-v1-${{ env.RATTLE_REV }}
+      - name: Decide whether to build
+        run: echo "BUILD=${{ steps.done.outputs.cache-hit != 'true' && steps.reuse.outputs.found != 'true' }}" >> "$GITHUB_ENV"
+      - name: Restore stage 1 work
+        if: env.BUILD == 'true'
         id: stage1
         uses: actions/cache/restore@v4
         with:
@@ -43,7 +63,7 @@ jobs:
           key: rattle-stage1-v1-${{ env.RATTLE_REV }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: rattle-stage1-v1-${{ env.RATTLE_REV }}-
       - name: Fetch Rattle
-        if: steps.done.outputs.cache-hit != 'true'
+        if: env.BUILD == 'true'
         run: |
           git init -q rattle-src
           git -C rattle-src fetch -q --depth 1 https://github.com/anthropics/rattle "$RATTLE_REV"
@@ -51,7 +71,7 @@ jobs:
           mkdir -p rattle-upstream
           cp -a rattle-src/. rattle-upstream/
       - name: Add swap
-        if: steps.done.outputs.cache-hit != 'true'
+        if: env.BUILD == 'true'
         run: |
           sudo fallocate -l 24G /mnt/rattle-swap
           sudo chmod 600 /mnt/rattle-swap
@@ -60,10 +80,10 @@ jobs:
           free -g
           df -h
       - name: Build stage 1
-        if: steps.done.outputs.cache-hit != 'true' && !(hashFiles('rattle-upstream/rattle/build/stage1/bootstrap') != '')
+        if: env.BUILD == 'true' && !(hashFiles('rattle-upstream/rattle/build/stage1/bootstrap') != '')
         run: timeout 340m scripts/rattle-toolchain.sh rattle-upstream 1
       - name: Save stage 1 work
-        if: always() && steps.done.outputs.cache-hit != 'true'
+        if: always() && env.BUILD == 'true'
         uses: actions/cache/save@v4
         with:
           path: rattle-upstream/rattle/build/stage1
@@ -137,6 +157,12 @@ jobs:
         run: cargo install --path crates/rattlekit-cli
       - name: Build and drive the Rattle apps
         run: RATTLE_STAGE="$PWD/rattle-upstream/rattle/build/stage2" xvfb-run -a -s "-screen 0 1280x800x24" scripts/rattle-smoke.sh shots
+      # Other branches depend on this working, and only a branch with no cache
+      # would otherwise run it.
+      - name: Check that an earlier compiler can be reused
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/rattle-reuse.sh "$RUNNER_TEMP/reused"
       # Rattle publishes no builds, so this one is kept for anyone to download:
       # see docs/RATTLE.md.
       - name: Pack the compiler
