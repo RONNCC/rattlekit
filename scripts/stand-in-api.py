@@ -17,6 +17,13 @@ class Handler(BaseHTTPRequestHandler):
         headers = {name.lower(): value for name, value in self.headers.items()}
         with open(sys.argv[2], "a") as requests:
             requests.write(json.dumps({"path": self.path, "headers": headers, "body": body}) + "\n")
+        if body["messages"][-1]["content"] == "Refuse me":
+            answer = {"type": "error", "error": {"type": "authentication_error", "message": "the stand-in says no"}}
+            self.send_response(401)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(answer).encode())
+            return
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()

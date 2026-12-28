@@ -134,6 +134,15 @@ picture moorfinch
 xdotool type --delay 30 "And a second question"
 xdotool key Return
 wait_for grep -q "Another canned one" "$saved" || fail "moorfinch: no second reply"
+# A new chat, stopped while its reply is still arriving.
+xdotool key ctrl+n
+sleep 1
+xdotool type --delay 30 "Stop this one"
+xdotool key Return
+sleep 0.7
+shot moorfinch-stop-button
+xdotool key Escape
+wait_for grep -q '"note":"demo reply · stopped"' "$saved" || fail "moorfinch: the reply was not stopped"
 stop
 
 # Then against a stand-in for the model's API, to drive the real request path.
@@ -151,10 +160,17 @@ xdotool type --delay 30 "Again"
 xdotool key Return
 wait_for grep -q '"role": *"assistant"' "$work/requests" || fail "moorfinch: the history was not sent back"
 grep -q '"x-api-key": "not-a-real-key"' "$work/requests" || fail "moorfinch: the key was not sent"
+# An error from the API is shown, in its own words.
+sleep 1
+xdotool type --delay 30 "Refuse me"
+xdotool key Return
+wait_for grep -q "Could not get a reply: the stand-in says no" "$saved" || fail "moorfinch: the error was not shown"
 shot moorfinch-connected
 stop
 kill "$api"
 unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL
+# Packaged, so it can be tried without the compiler; CI keeps the file.
+(cd "$root/examples/rattle-moorfinch" && rattlekit bundle)
 
 # What `rattlekit init` writes has to build and run.
 rattlekit init "$work/fresh" --name fresh --ci

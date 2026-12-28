@@ -3,6 +3,18 @@
 A small chat app written in Rattle: a list of chats, message bubbles, replies
 that stream in, and a box to type in. No HTML or JavaScript.
 
+To try it without building anything, download `moorfinch-deb` from the latest
+[Rattle workflow run](https://github.com/RONNCC/rattlekit/actions/workflows/rattle.yml?query=branch%3Amaster)
+(you have to be signed in to GitHub), unzip it, and on x86-64 Ubuntu 24.04 or
+newer:
+
+```sh
+sudo apt install ./moorfinch_0.1.0_amd64.deb
+moorfinch
+```
+
+To change it and build it yourself:
+
 ```sh
 rattlekit setup   # once per machine: installs the Rattle compiler
 rattlekit dev     # from this folder
