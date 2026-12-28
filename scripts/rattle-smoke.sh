@@ -78,6 +78,13 @@ shot() {
   echo "---- end of screen"
 }
 
+# A sharper picture of the whole window, for people rather than for the log.
+picture() {
+  echo "---- screen $1-full (base64 jpg)"
+  import -window root -crop 1040x700+0+0 +repage -quality 85 jpg:- | base64 -w 200
+  echo "---- end of screen"
+}
+
 # The page calls Rattle on load; the reply and event are logged.
 start rattle-hello "$root/examples/rattle-hello"
 shot hello
@@ -108,6 +115,62 @@ xdotool type --delay 30 "$work/export.txt"
 xdotool key Return
 wait_for grep -q "from the clipboard" "$work/export.txt" || fail "rattle-todo: the list was not exported"
 stop
+
+# Moorfinch as a demo: the composer has the cursor, so type and press Enter.
+saved="$XDG_DATA_HOME/com.example.moorfinch/store.json"
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL MOORFINCH_MODEL
+start moorfinch "$root/examples/rattle-moorfinch"
+sleep 2
+shot moorfinch-empty
+xdotool type --delay 30 "How does a chat app stream its replies?"
+xdotool key Return
+sleep 1.5
+shot moorfinch-streaming
+wait_for grep -q "hello from the moor" "$saved" || fail "moorfinch: the demo reply was not saved"
+sleep 3
+shot moorfinch
+picture moorfinch
+# A second message goes into the same chat, without clicking back into the box.
+xdotool type --delay 30 "And a second question"
+xdotool key Return
+wait_for grep -q "Another canned one" "$saved" || fail "moorfinch: no second reply"
+# A new chat, stopped while its reply is still arriving.
+xdotool key ctrl+n
+sleep 1
+xdotool type --delay 30 "Stop this one"
+xdotool key Return
+sleep 0.7
+shot moorfinch-stop-button
+xdotool key Escape
+wait_for grep -q '"note":"demo reply · stopped"' "$saved" || fail "moorfinch: the reply was not stopped"
+stop
+
+# Then against a stand-in for the model's API, to drive the real request path.
+rm -rf "$XDG_DATA_HOME/com.example.moorfinch"
+python3 "$root/scripts/stand-in-api.py" "$work/port" "$work/requests" &
+api=$!
+wait_for test -s "$work/port" || fail "the stand-in API did not start"
+export ANTHROPIC_API_KEY=not-a-real-key ANTHROPIC_BASE_URL="http://127.0.0.1:$(cat "$work/port")"
+start moorfinch "$root/examples/rattle-moorfinch"
+sleep 2
+xdotool type --delay 30 "Say hello"
+xdotool key Return
+wait_for grep -q 'Hello from the \\"stand-in\\".' "$saved" || fail "moorfinch: the streamed reply was not saved"
+xdotool type --delay 30 "Again"
+xdotool key Return
+wait_for grep -q '"role": *"assistant"' "$work/requests" || fail "moorfinch: the history was not sent back"
+grep -q '"x-api-key": "not-a-real-key"' "$work/requests" || fail "moorfinch: the key was not sent"
+# An error from the API is shown, in its own words.
+sleep 1
+xdotool type --delay 30 "Refuse me"
+xdotool key Return
+wait_for grep -q "Could not get a reply: the stand-in says no" "$saved" || fail "moorfinch: the error was not shown"
+shot moorfinch-connected
+stop
+kill "$api"
+unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL
+# Packaged, so it can be tried without the compiler; CI keeps the file.
+(cd "$root/examples/rattle-moorfinch" && rattlekit bundle)
 
 # What `rattlekit init` writes has to build and run.
 rattlekit init "$work/fresh" --name fresh --ci

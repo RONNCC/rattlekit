@@ -1,0 +1,6 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RONNCC/rattlekit/master/schema/rattlekit.schema.json",
+  "productName": "moorfinch",
+  "version": "0.1.0",
+  "identifier": "com.example.moorfinch"
+}

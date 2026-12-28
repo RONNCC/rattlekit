@@ -64,11 +64,15 @@ mod tests {
     #[test]
     fn example_bindings_match_the_template() {
         let template = include_str!("../templates/rattle/src/ui.rt");
-        let todo = include_str!("../../../examples/rattle-todo/src/ui.rt");
-        assert_eq!(
-            template, todo,
-            "copy templates/rattle/src/ui.rt to the example"
-        );
+        for copy in [
+            include_str!("../../../examples/rattle-todo/src/ui.rt"),
+            include_str!("../../../examples/rattle-moorfinch/src/ui.rt"),
+        ] {
+            assert_eq!(
+                template, copy,
+                "copy templates/rattle/src/ui.rt to the examples"
+            );
+        }
     }
 
     /// Every `rust_name` in the bindings is a function `rattlekit::rt` has.

@@ -1,0 +1,301 @@
+//! Moorfinch: a small chat app. State and logic are here, the look is in
+//! `style.rt`, and there is no HTML or JavaScript.
+//!
+//! With `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`) set, replies stream
+//! from the Messages API. Without one the app is a demo: its replies are
+//! written below and marked as such.
+
+#![dialect(Rust)]
+
+#[macro_use]
+mod ui;
+
+mod chats;
+mod model;
+mod style;
+
+use chats::{Chat, Message};
+use model::Model;
+
+/// The reply being streamed: which stream, and which chat it belongs to.
+struct Reply {
+    stream: i64,
+    chat: i64,
+}
+
+struct Moorfinch {
+    store: ui::Store,
+    chats: Vec<Chat>,
+    /// The chat on screen, or 0 for a new one not yet written to.
+    current: i64,
+    next_id: i64,
+    model: Model,
+    reply: Option<Reply>,
+}
+
+fn position(chats: &Vec<Chat>, id: i64) -> Option<usize> {
+    for index in 0..chats.len() {
+        if chats[index].id == id {
+            return Some(index);
+        }
+    }
+    None
+}
+
+impl Moorfinch {
+    fn streaming(&self, chat: i64) -> bool {
+        match &self.reply {
+            Some(reply) => reply.chat == chat,
+            None => false,
+        }
+    }
+
+    fn save(&mut self) {
+        chats::save(&mut self.store, &self.chats);
+    }
+
+    fn send(&mut self, app: &mut ui::App, prompt: &str) {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return;
+        }
+        if self.reply.is_some() {
+            ui::toast(app, "A reply is still being written");
+            return;
+        }
+        let index = match position(&self.chats, self.current) {
+            Some(index) => index,
+            None => {
+                self.current = self.next_id;
+                self.next_id += 1;
+                self.chats.push(Chat::new(self.current, prompt));
+                self.chats.len() - 1
+            }
+        };
+        self.chats[index].messages.push(Message::new(true, prompt));
+        let stream = self.model.ask(app, &self.chats[index].messages);
+        let mut answer = Message::new(false, "");
+        if self.model.is_demo() {
+            answer.note = String::from("demo reply");
+        }
+        self.chats[index].messages.push(answer);
+        self.reply = Some(Reply { stream, chat: self.current });
+        ui::reset_field(app, "prompt");
+        self.save();
+    }
+
+    /// Keeps what has arrived of the reply and takes no more of it.
+    fn stop(&mut self, app: &mut ui::App) {
+        if let Some(reply) = self.reply.take() {
+            ui::cancel_stream(app, reply.stream as u64);
+            if let Some(index) = position(&self.chats, reply.chat) {
+                if let Some(answer) = self.chats[index].messages.last_mut() {
+                    answer.add_note("stopped");
+                }
+            }
+            self.save();
+        }
+    }
+
+    fn piece(&mut self, command: &ui::Command) {
+        let (chat, stream) = match &self.reply {
+            Some(reply) => (reply.chat, reply.stream),
+            None => return,
+        };
+        if ui::int_of(command, "stream", 0) != stream {
+            return;
+        }
+        let index = match position(&self.chats, chat) {
+            Some(index) => index,
+            None => return,
+        };
+        let finished = ui::flag_of(command, "done");
+        if let Some(answer) = self.chats[index].messages.last_mut() {
+            if finished {
+                let error = ui::text_of(command, "error");
+                if !error.is_empty() {
+                    answer.add_note(model::explain(error).as_str());
+                } else if answer.text.is_empty() {
+                    answer.add_note("No reply arrived.");
+                }
+            } else {
+                self.model.read(ui::value_of(command), answer);
+            }
+        }
+        if finished {
+            self.reply = None;
+            self.save();
+        }
+    }
+
+    fn sidebar(&self) -> ui::View {
+        let mut list = col![];
+        ui::class(&mut list, "chats");
+        for index in (0..self.chats.len()).rev() {
+            let chat = &self.chats[index];
+            let mut title = ui::button(chat.title.as_str(), "open");
+            ui::class(&mut title, "title");
+            ui::set_value_number(&mut title, chat.id);
+            let mut remove = ui::button("×", "delete");
+            ui::class(&mut remove, "remove");
+            ui::set_value_number(&mut remove, chat.id);
+            let mut entry = row![title, remove];
+            ui::class(&mut entry, "chat");
+            if chat.id == self.current {
+                ui::class(&mut entry, "active");
+            }
+            ui::key_number(&mut entry, chat.id);
+            ui::add(&mut list, entry);
+        }
+        let mut new = ui::button("+  New chat", "new");
+        ui::class(&mut new, "new");
+        let mut status = ui::text(if self.model.is_demo() {
+            "Demo mode: replies are written into the app."
+        } else {
+            "Connected to a model."
+        });
+        ui::class(&mut status, "status");
+        let mut side = col![ui::heading("Moorfinch"), new, list, status];
+        ui::class(&mut side, "side");
+        side
+    }
+
+    fn welcome() -> ui::View {
+        let mut ideas = row![];
+        for idea in ["Plan a slow weekend", "Explain how tides work", "Draft a thank-you note"] {
+            let mut button = ui::button(idea, "idea");
+            ui::class(&mut button, "idea");
+            ui::set_value(&mut button, idea);
+            ui::add(&mut ideas, button);
+        }
+        let mut welcome = col![ui::subheading("What shall we work on?"), ideas];
+        ui::class(&mut welcome, "welcome");
+        welcome
+    }
+
+    fn thread(&self) -> ui::View {
+        let mut thread = col![];
+        ui::class(&mut thread, "thread");
+        let mut count = 0;
+        match position(&self.chats, self.current) {
+            None => ui::add(&mut thread, Self::welcome()),
+            Some(index) => {
+                let messages = &self.chats[index].messages;
+                count = messages.len();
+                for number in 0..count {
+                    let waiting = number + 1 == count && self.streaming(self.current);
+                    ui::add(&mut thread, bubble(&messages[number], waiting));
+                }
+            }
+        }
+        let mark = format!("{}:{}", self.current, count);
+        ui::follow(&mut thread, mark.as_str());
+        thread
+    }
+
+    fn composer(&self) -> ui::View {
+        let count = match position(&self.chats, self.current) {
+            Some(index) => self.chats[index].messages.len(),
+            None => 0,
+        };
+        // Back to the box after sending, and on changing chats.
+        let mark = format!("{}:{}", self.current, count);
+        let mut input = ui::textarea("prompt", "", "");
+        ui::placeholder(&mut input, "Message Moorfinch");
+        ui::on_enter(&mut input, "send");
+        ui::key(&mut input, "prompt");
+        ui::focus(&mut input, mark.as_str());
+        let mut hint = ui::text("Enter sends. Shift+Enter starts a new line.");
+        ui::class(&mut hint, "hint");
+        let button = if self.streaming(self.current) {
+            ui::button("Stop", "stop")
+        } else {
+            let mut send = ui::button("Send", "send");
+            ui::class(&mut send, "send");
+            send
+        };
+        let mut composer = col![input, row![hint, ui::spacer(), button]];
+        ui::class(&mut composer, "composer");
+        composer
+    }
+}
+
+fn bubble(message: &Message, waiting: bool) -> ui::View {
+    if message.from_user {
+        let mut said = col![ui::text(message.text.as_str())];
+        ui::class(&mut said, "you");
+        return said;
+    }
+    let mut said = col![ui::markdown(message.text.as_str())];
+    ui::class(&mut said, "reply");
+    if waiting && message.text.is_empty() {
+        let mut dots = ui::text("Thinking…");
+        ui::class(&mut dots, "waiting");
+        ui::add(&mut said, dots);
+    }
+    if !message.note.is_empty() {
+        let mut note = ui::text(message.note.as_str());
+        ui::class(&mut note, "note");
+        ui::add(&mut said, note);
+    }
+    said
+}
+
+impl ui::Program for Moorfinch {
+    fn view(&self) -> ui::View {
+        let mut main = col![self.thread(), self.composer()];
+        ui::class(&mut main, "main");
+        let mut shell = row![self.sidebar(), main];
+        ui::class(&mut shell, "shell");
+        shell
+    }
+
+    fn update(&mut self, app: &mut ui::App, command: &ui::Command) {
+        if ui::is(command, "piece") {
+            self.piece(command);
+        } else if ui::is(command, "send") {
+            self.send(app, ui::text_of(command, "prompt"));
+        } else if ui::is(command, "idea") {
+            self.send(app, ui::value_of(command));
+        } else if ui::is(command, "stop") {
+            self.stop(app);
+        } else if ui::is(command, "new") {
+            self.current = 0;
+        } else if ui::is(command, "open") {
+            self.current = ui::int_of(command, "value", 0);
+        } else if ui::is(command, "delete") {
+            let id = ui::int_of(command, "value", 0);
+            if self.streaming(id) {
+                self.stop(app);
+            }
+            if let Some(index) = position(&self.chats, id) {
+                self.chats.remove(index);
+                if self.current == id {
+                    self.current = 0;
+                }
+                self.save();
+            }
+        }
+    }
+
+    fn setup(&self, app: &mut ui::App) {
+        ui::set_style(app, style::CSS);
+        ui::set_size(app, 1040, 700);
+        ui::set_min_size(app, 640, 460);
+        ui::shortcut(app, "ctrl+n", "new");
+        ui::shortcut(app, "escape", "stop");
+    }
+}
+
+fn main() -> u8 {
+    let store = ui::open_store("com.example.moorfinch");
+    let chats = chats::load(&store);
+    let mut next_id = 1;
+    for chat in chats.iter() {
+        if chat.id >= next_id {
+            next_id = chat.id + 1;
+        }
+    }
+    let app = Moorfinch { store, chats, current: 0, next_id, model: Model::from_env(), reply: None };
+    ui::start("Moorfinch", app)
+}

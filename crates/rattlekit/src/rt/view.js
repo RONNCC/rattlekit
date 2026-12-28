@@ -107,9 +107,26 @@
     revision = doc.revision;
     shortcuts = doc.shortcuts || {};
     resets = doc.resets || {};
+    // Boxes that stay at their end: where each was before the change.
+    const before = new Map();
+    root.querySelectorAll("[data-follow]").forEach((node) => {
+      const atEnd = node.scrollHeight - node.scrollTop - node.clientHeight < 40;
+      before.set(node, { mark: node.getAttribute("data-follow"), atEnd });
+    });
+    const focused = new Map();
+    root.querySelectorAll("[data-focus]").forEach((node) => focused.set(node, node.getAttribute("data-focus")));
     const template = document.createElement("template");
     template.innerHTML = doc.html;
     children(root, template.content, previous);
+    root.querySelectorAll("[data-follow]").forEach((node) => {
+      const was = before.get(node);
+      if (!was || was.atEnd || was.mark !== node.getAttribute("data-follow")) {
+        node.scrollTop = node.scrollHeight;
+      }
+    });
+    root.querySelectorAll("[data-focus]").forEach((node) => {
+      if (focused.get(node) !== node.getAttribute("data-focus")) node.focus();
+    });
   }
 
   // ---- actions ----
@@ -139,6 +156,8 @@
   });
   root.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
+    // Shift+Enter is how a textarea gets a new line.
+    if (event.shiftKey && event.target.tagName === "TEXTAREA") return;
     const action = event.target.getAttribute("data-enter");
     if (!action) return;
     event.preventDefault();

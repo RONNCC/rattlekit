@@ -9,6 +9,7 @@ name = "image"
 path = "main.rs"
 
 [features]
+# Add "rattlekit/http" here to use `ui::stream_post`.
 gui = ["rattlekit/wry"]
 
 [dependencies]

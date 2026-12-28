@@ -6,6 +6,8 @@
 
 use std::fmt::Write as _;
 
+use super::markdown;
+
 /// One widget, with its children.
 #[derive(Debug, Clone, Default)]
 pub struct View {
@@ -14,6 +16,7 @@ pub struct View {
     attrs: Vec<(&'static str, String)>,
     classes: Vec<String>,
     text: Option<String>,
+    markdown: Option<String>,
     children: Vec<View>,
     /// The action this widget can send, if any.
     action: Option<String>,
@@ -22,7 +25,7 @@ pub struct View {
 /// Elements that take no content and no closing tag.
 const VOID: &[&str] = &["input", "hr", "img", "br"];
 
-fn escape(out: &mut String, text: &str) {
+pub(super) fn escape(out: &mut String, text: &str) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -303,6 +306,40 @@ impl View {
         parent.children.push(child);
     }
 
+    /// A few kinds of Markdown (paragraphs, headings, lists, fenced code,
+    /// `code` and **bold**), safe to use on text from anywhere.
+    pub fn markdown(source: &str) -> Self {
+        let mut view = Self::element("div", "rk-markdown");
+        view.markdown = Some(source.to_owned());
+        view
+    }
+
+    /// Sends `action` on Enter. In a textarea, Shift+Enter still makes a new
+    /// line.
+    pub fn on_enter(view: &mut Self, action: &str) {
+        if !action.is_empty() {
+            view.action = Some(action.to_owned());
+            view.attrs.push(("data-enter", action.to_owned()));
+        }
+    }
+
+    /// Sets the hint an empty field shows.
+    pub fn placeholder(view: &mut Self, text: &str) {
+        view.attrs.push(("placeholder", text.to_owned()));
+    }
+
+    /// Keeps a scrolling box at its end while content is added, unless the
+    /// user scrolled away. A new `mark` takes it to the end regardless.
+    pub fn follow(view: &mut Self, mark: &str) {
+        view.attrs.push(("data-follow", mark.to_owned()));
+    }
+
+    /// Puts the cursor in this field when it appears, and again whenever
+    /// `mark` changes.
+    pub fn focus(view: &mut Self, mark: &str) {
+        view.attrs.push(("data-focus", mark.to_owned()));
+    }
+
     /// Adds a CSS class, for styling with [`App::set_style`](super::App::set_style).
     pub fn class(view: &mut Self, class: &str) {
         view.classes.push(class.to_owned());
@@ -373,6 +410,9 @@ impl View {
         }
         if let Some(text) = &self.text {
             escape(out, text);
+        }
+        if let Some(source) = &self.markdown {
+            markdown::render(out, source);
         }
         for child in &self.children {
             child.write_html(out);

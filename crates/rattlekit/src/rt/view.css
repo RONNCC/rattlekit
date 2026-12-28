@@ -40,3 +40,10 @@
 .rk-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10; display: flex; flex-direction: column; gap: var(--rk-space-3); min-width: 280px; max-width: 80vw; max-height: 80vh; overflow: auto; padding: var(--rk-space-5); border-radius: var(--rk-radius-lg); background: var(--rk-paper); box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%); }
 
 .rk-toast { position: fixed; bottom: var(--rk-space-5); left: 50%; transform: translateX(-50%); z-index: 20; padding: var(--rk-space-2) var(--rk-space-4); border-radius: var(--rk-radius-md); background: var(--rk-ink); color: var(--rk-paper); }
+
+.rk-markdown { overflow-wrap: anywhere; }
+.rk-markdown > * + * { margin-top: var(--rk-space-3) !important; }
+.rk-markdown ul, .rk-markdown ol { margin: 0; padding-left: var(--rk-space-5); }
+#rk-root .rk-markdown h3 { margin: 0; font: 600 var(--rk-size-lg) / 1.3 var(--rk-font-serif); }
+.rk-markdown code { font-family: var(--rk-font-mono); font-size: 0.92em; }
+#rk-root .rk-markdown pre { padding: var(--rk-space-3); border-radius: var(--rk-radius-sm); background: var(--rk-panel); }

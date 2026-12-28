@@ -1,0 +1,93 @@
+//! The conversations, and how they are saved.
+
+use crate::ui;
+
+pub struct Message {
+    pub from_user: bool,
+    pub text: String,
+    /// Shown under a reply, never sent back to the model.
+    pub note: String,
+}
+
+impl Message {
+    pub fn new(from_user: bool, text: &str) -> Message {
+        Message { from_user, text: String::from(text), note: String::new() }
+    }
+
+    pub fn add_note(&mut self, note: &str) {
+        if !self.note.is_empty() {
+            self.note.push_str(" · ");
+        }
+        self.note.push_str(note);
+    }
+}
+
+pub struct Chat {
+    pub id: i64,
+    pub title: String,
+    pub messages: Vec<Message>,
+}
+
+impl Chat {
+    /// A chat named after the start of its first message.
+    pub fn new(id: i64, first: &str) -> Chat {
+        let mut title = String::new();
+        let mut length = 0;
+        for character in first.chars() {
+            if character == '\n' {
+                break;
+            }
+            if length == 34 {
+                title.push('…');
+                break;
+            }
+            title.push(character);
+            length += 1;
+        }
+        Chat { id, title, messages: Vec::new() }
+    }
+}
+
+pub fn load(store: &ui::Store) -> Vec<Chat> {
+    let saved = ui::store_get_json(store, "chats");
+    let mut chats = Vec::new();
+    for index in 0..ui::json_len(&saved) {
+        let entry = ui::json_item(&saved, index);
+        let said = ui::json_get(&entry, "messages");
+        let mut messages = Vec::new();
+        for number in 0..ui::json_len(&said) {
+            let item = ui::json_item(&said, number);
+            messages.push(Message {
+                from_user: ui::json_flag(&item, "user"),
+                text: String::from(ui::json_text(&item, "text")),
+                note: String::from(ui::json_text(&item, "note")),
+            });
+        }
+        chats.push(Chat {
+            id: ui::json_int(&entry, "id", 0),
+            title: String::from(ui::json_text(&entry, "title")),
+            messages,
+        });
+    }
+    chats
+}
+
+pub fn save(store: &mut ui::Store, chats: &Vec<Chat>) {
+    let mut list = ui::json_array();
+    for chat in chats.iter() {
+        let mut said = ui::json_array();
+        for message in chat.messages.iter() {
+            let mut item = ui::json_object();
+            ui::json_set_flag(&mut item, "user", message.from_user);
+            ui::json_set_text(&mut item, "text", message.text.as_str());
+            ui::json_set_text(&mut item, "note", message.note.as_str());
+            ui::json_push(&mut said, item);
+        }
+        let mut entry = ui::json_object();
+        ui::json_set_int(&mut entry, "id", chat.id);
+        ui::json_set_text(&mut entry, "title", chat.title.as_str());
+        ui::json_set(&mut entry, "messages", said);
+        ui::json_push(&mut list, entry);
+    }
+    ui::store_set_json(store, "chats", &list);
+}

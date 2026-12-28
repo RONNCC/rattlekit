@@ -19,6 +19,8 @@
 mod data;
 #[cfg(all(feature = "wry", target_os = "linux"))]
 mod desktop;
+mod markdown;
+mod stream;
 mod view;
 
 pub use data::{Json, Store};
@@ -103,6 +105,7 @@ struct AppInner {
     last_reply: String,
     last_event: String,
     closed: bool,
+    streams: stream::Streams,
     #[cfg(feature = "wry")]
     handle: Option<crate::AppHandle>,
 }
@@ -565,6 +568,35 @@ impl App {
         }
     }
 
+    // Streams: text that arrives a piece at a time, each piece a command named
+    // `action`. Its value is the piece; the last has the flag `done`, and
+    // `error` if something went wrong. Each call returns the stream's number,
+    // also sent as `stream`.
+
+    /// POSTs `body` to `url` in the background and streams the reply line by
+    /// line, empty lines left out. `headers` is an object of strings. The last
+    /// piece also has the HTTP `status`. Redirects are not followed. Needs the
+    /// `http` feature.
+    pub fn stream_post(
+        app: &mut Self,
+        url: &str,
+        headers: &Json,
+        body: &Json,
+        action: &str,
+    ) -> u64 {
+        stream::post(&app.state, url, headers, body, action)
+    }
+
+    /// Streams `text` itself, a word every `millis` milliseconds.
+    pub fn stream_text(app: &mut Self, text: &str, millis: u64, action: &str) -> u64 {
+        stream::text(&app.state, text, millis, action)
+    }
+
+    /// Stops a stream. Nothing more of it arrives.
+    pub fn cancel_stream(app: &mut Self, stream: u64) {
+        stream::cancel(&app.state, stream);
+    }
+
     // Commands.
 
     /// Sends `action` as a command every `millis` milliseconds until the app
@@ -1007,5 +1039,77 @@ mod tests {
         let config = App::config("t", &inner);
         let config: rattlekit_config::Config = serde_json::from_value(config).unwrap();
         config.validate().unwrap();
+    }
+
+    /// Every piece of a stream, up to and including the last.
+    fn drain(app: &mut App) -> Vec<Command> {
+        let mut pieces = Vec::new();
+        while App::wait_command(app) {
+            let piece = App::next_command(app);
+            let done = Command::flag(&piece, "done");
+            pieces.push(piece);
+            if done {
+                break;
+            }
+        }
+        pieces
+    }
+
+    #[test]
+    fn text_streams_word_by_word_and_stops_when_cancelled() {
+        let mut app = App::new("t");
+        let id = App::stream_text(&mut app, "one two", 1, "piece");
+        let pieces = drain(&mut app);
+        let words: Vec<_> = pieces.iter().map(Command::value).collect();
+        assert_eq!(words, ["one ", "two", ""]);
+        assert_eq!(Command::int(&pieces[0], "stream", 0), id as i64);
+
+        let long = "w ".repeat(1000);
+        let id = App::stream_text(&mut app, &long, 1, "piece");
+        assert!(App::wait_command(&mut app));
+        App::cancel_stream(&mut app, id);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(App::pending_count(&app), 0);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn post_streams_the_reply_line_by_line() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let answers = [
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: a\n\ndata: b\n",
+            "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\nno key",
+        ];
+        let thread = std::thread::spawn(move || {
+            for answer in answers {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"{\"q\":1}") {
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                assert!(String::from_utf8_lossy(&request).contains("x-api-key: k"));
+                socket.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let mut headers = Json::object();
+        Json::set_text(&mut headers, "x-api-key", "k");
+        let body = Json::parse("{\"q\":1}");
+        let mut app = App::new("t");
+
+        App::stream_post(&mut app, &url, &headers, &body, "piece");
+        let pieces = drain(&mut app);
+        let lines: Vec<_> = pieces.iter().map(Command::value).collect();
+        assert_eq!(lines, ["data: a", "data: b", ""]);
+        assert_eq!(Command::text(&pieces[2], "error"), "");
+
+        App::stream_post(&mut app, &url, &headers, &body, "piece");
+        let pieces = drain(&mut app);
+        assert_eq!(Command::int(&pieces[0], "status", 0), 401);
+        assert_eq!(Command::text(&pieces[0], "error"), "no key");
+        thread.join().unwrap();
     }
 }

@@ -187,6 +187,13 @@ jobs:
         with:
           name: rattle-screenshots
           path: shots
+      - name: Upload Moorfinch, ready to install
+        uses: actions/upload-artifact@v4
+        with:
+          name: moorfinch-deb
+          path: examples/rattle-moorfinch/target/bundle/*.deb
+          if-no-files-found: error
+          retention-days: 90
 
   # The README's quick start, command by command, on a machine that has never
   # had Rattle: no restored compiler and no checkout in the app's way.

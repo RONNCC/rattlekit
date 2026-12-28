@@ -1,0 +1,154 @@
+//! Where replies come from: the Messages API, or the demo text below. Both
+//! arrive as "piece" commands.
+
+use crate::chats::Message;
+use crate::ui;
+
+const DEFAULT_MODEL: &str = "claude-opus-5-6";
+const INSTRUCTIONS: &str = "You are a helpful assistant in a small desktop chat app called Moorfinch. \
+The app shows paragraphs, headings, lists, fenced code, inline code and bold, but no tables or links.";
+
+const DEMO: [&str; 3] = [
+    "This is a **demo reply**: no model is connected, so Moorfinch is reading you something written in \
+advance.\n\nIt still shows how a real one arrives, a few words at a time, with:\n\n- lists,\n- **bold** and \
+`inline code`,\n- and blocks of code.\n\n```\nfn main() {\n    println!(\"hello from the moor\");\n}\n```",
+    "Another canned one. A real model would answer what you asked; this only shows the shape.\n\n\
+1. Set a key in your environment.\n2. Start Moorfinch again.\n3. Ask once more.",
+    "Still the demo. You can stop a reply with `Esc`, start a new chat with `Ctrl+N`, and your chats are \
+kept for next time.",
+];
+
+enum Access {
+    Key(String),
+    Token(String),
+    Demo,
+}
+
+pub struct Model {
+    access: Access,
+    url: String,
+    name: String,
+}
+
+/// The variable's value, or `""`.
+fn setting(name: &str) -> String {
+    match std::env::var(name) {
+        Ok(value) => value,
+        Err(_) => String::new(),
+    }
+}
+
+impl Model {
+    pub fn from_env() -> Model {
+        let key = setting("ANTHROPIC_API_KEY");
+        let token = setting("ANTHROPIC_AUTH_TOKEN");
+        let access = if !key.is_empty() {
+            Access::Key(key)
+        } else if !token.is_empty() {
+            Access::Token(token)
+        } else {
+            Access::Demo
+        };
+        let mut url = setting("ANTHROPIC_BASE_URL");
+        if url.is_empty() {
+            url.push_str("https://api.anthropic.com");
+        }
+        while url.ends_with("/") {
+            url.pop();
+        }
+        url.push_str("/v1/messages");
+        let mut name = setting("MOORFINCH_MODEL");
+        if name.is_empty() {
+            name.push_str(DEFAULT_MODEL);
+        }
+        Model { access, url, name }
+    }
+
+    pub fn is_demo(&self) -> bool {
+        matches!(self.access, Access::Demo)
+    }
+
+    /// Asks for the next reply to `messages` and returns its stream.
+    pub fn ask(&self, app: &mut ui::App, messages: &Vec<Message>) -> i64 {
+        let mut headers = ui::json_object();
+        match &self.access {
+            Access::Demo => {
+                let turn = messages.len() / 2;
+                return ui::stream_text(app, DEMO[turn % DEMO.len()], 35, "piece") as i64;
+            }
+            Access::Key(key) => ui::json_set_text(&mut headers, "x-api-key", key.as_str()),
+            Access::Token(token) => {
+                let bearer = format!("Bearer {}", token);
+                ui::json_set_text(&mut headers, "authorization", bearer.as_str());
+            }
+        }
+        ui::json_set_text(&mut headers, "anthropic-version", "2026-10-21");
+        ui::json_set_text(&mut headers, "content-type", "application/json");
+
+        let mut said = ui::json_array();
+        for message in messages.iter() {
+            // A reply that failed left nothing to repeat.
+            if message.text.is_empty() {
+                continue;
+            }
+            let mut item = ui::json_object();
+            ui::json_set_text(&mut item, "role", if message.from_user { "user" } else { "assistant" });
+            ui::json_set_text(&mut item, "content", message.text.as_str());
+            ui::json_push(&mut said, item);
+        }
+        let mut body = ui::json_object();
+        ui::json_set_text(&mut body, "model", self.name.as_str());
+        ui::json_set_int(&mut body, "max_tokens", 64000);
+        ui::json_set_flag(&mut body, "stream", true);
+        ui::json_set_text(&mut body, "system", INSTRUCTIONS);
+        ui::json_set(&mut body, "messages", said);
+        // If the model declines, the API may answer with another instead.
+        if self.name.as_str() == DEFAULT_MODEL {
+            ui::json_set_text(&mut headers, "anthropic-beta", "server-side-fallback-2026-07-01");
+            ui::json_set_text(&mut body, "fallbacks", "default");
+        }
+        ui::stream_post(app, self.url.as_str(), &headers, &body, "piece") as i64
+    }
+
+    /// Adds one piece of the stream to the reply.
+    pub fn read(&self, piece: &str, answer: &mut Message) {
+        if self.is_demo() {
+            answer.text.push_str(piece);
+            return;
+        }
+        // Server-sent events: only the `data:` lines carry anything.
+        let data = match piece.strip_prefix("data:") {
+            Some(data) => data.trim(),
+            None => return,
+        };
+        let event = ui::json_parse(data);
+        let kind = ui::json_text(&event, "type");
+        if kind == "content_block_delta" {
+            let delta = ui::json_get(&event, "delta");
+            if ui::json_text(&delta, "type") == "text_delta" {
+                answer.text.push_str(ui::json_text(&delta, "text"));
+            }
+        } else if kind == "message_delta" {
+            let delta = ui::json_get(&event, "delta");
+            let reason = ui::json_text(&delta, "stop_reason");
+            if reason == "refusal" {
+                answer.add_note("The model declined to answer this.");
+            } else if reason == "max_tokens" {
+                answer.add_note("Cut off at the length limit.");
+            }
+        } else if kind == "error" {
+            let error = ui::json_get(&event, "error");
+            answer.add_note(ui::json_text(&error, "message"));
+        }
+    }
+}
+
+/// The message inside an API error, or the error as it came.
+pub fn explain(error: &str) -> String {
+    let parsed = ui::json_parse(error);
+    let inner = ui::json_get(&parsed, "error");
+    let message = ui::json_text(&inner, "message");
+    let mut text = String::from("Could not get a reply: ");
+    text.push_str(if message.is_empty() { error } else { message });
+    text
+}

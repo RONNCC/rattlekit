@@ -9,6 +9,8 @@ repository.workspace = true
 [features]
 default = ["wry"]
 wry = ["dep:rattlekit-runtime-wry", "dep:getrandom", "dep:gtk"]
+# `App::stream_post` for Rattle apps: an HTTPS client (rustls).
+http = ["dep:ureq"]
 # Links a Rattle backend over the C ABI in abi/rattlekit.h (Linux only).
 backend = []
 
@@ -24,6 +26,7 @@ thiserror = "2"
 glob = "0.3"
 percent-encoding = "2"
 getrandom = { version = "0.3", optional = true }
+ureq = { version = "3", optional = true }
 
 # File dialogs and the clipboard for Rattle apps; the webview already uses GTK.
 [target.'cfg(target_os = "linux")'.dependencies]
