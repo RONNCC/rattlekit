@@ -2,6 +2,68 @@
 //!
 //! `rattlekit init` writes this file. It is the whole surface an app can use;
 //! you should not need to edit it.
+//!
+//! An app is a type that implements [`Program`], handed to [`start`].
+
+use std::thread;
+
+/// What an app holds, how it looks and what each thing the user does changes.
+pub trait Program: Send + 'static {
+    /// The screen, drawn again after every `update`.
+    fn view(&self) -> View;
+    /// Applies one command: a button press, Enter in a field, a shortcut.
+    fn update(&mut self, app: &mut App, command: &Command);
+    /// Runs once before the window opens: size, shortcuts, timers.
+    fn setup(&self, _app: &mut App) {}
+}
+
+/// Opens the window and runs `program` until it closes. Returns the exit code.
+pub fn start<P: Program>(title: &str, program: P) -> u8 {
+    let mut app = new_app(title);
+    program.setup(&mut app);
+    // The window needs the main thread, so the program runs on a second one.
+    let worker = clone_app(&app);
+    let handle = thread::spawn(move || serve(worker, program));
+    let ran = run(&mut app);
+    handle.join();
+    if ran { 0 } else { 1 }
+}
+
+fn serve<P: Program>(mut app: App, mut program: P) {
+    render(&mut app, program.view());
+    while wait(&mut app) {
+        let command = next(&mut app);
+        program.update(&mut app, &command);
+        render(&mut app, program.view());
+    }
+}
+
+/// Widgets one under the other: `col![heading, button]`.
+macro_rules! col {
+    ($($child:expr),* $(,)?) => {{
+        let mut parent = $crate::ui::column();
+        $($crate::ui::add(&mut parent, $child);)*
+        parent
+    }};
+}
+
+/// Widgets side by side.
+macro_rules! row {
+    ($($child:expr),* $(,)?) => {{
+        let mut parent = $crate::ui::row();
+        $($crate::ui::add(&mut parent, $child);)*
+        parent
+    }};
+}
+
+/// Widgets in a bordered box.
+macro_rules! card {
+    ($($child:expr),* $(,)?) => {{
+        let mut parent = $crate::ui::card();
+        $($crate::ui::add(&mut parent, $child);)*
+        parent
+    }};
+}
 
 #[rust_path = "rattlekit::rt"]
 extern "Rust" {
