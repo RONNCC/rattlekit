@@ -204,3 +204,18 @@ footer {
   color: var(--rk-ink-soft);
   font-size: var(--rk-size-sm);
 }
+
+/* Pictures of real apps, ahead of the words. */
+.shots figure { margin: 0 0 var(--rk-space-5); }
+.shots img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--rk-hair);
+  border-radius: var(--rk-radius-md);
+}
+.shots figcaption { margin-top: var(--rk-space-2); color: var(--rk-ink-soft); font-size: var(--rk-size-sm); }
+.shots .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--rk-space-4); }
+@media (max-width: 560px) {
+  .shots .pair { grid-template-columns: 1fr; }
+}

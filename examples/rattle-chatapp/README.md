@@ -1,5 +1,7 @@
 # ChatApp
 
+![ChatApp running](../../docs/images/chatapp.jpg)
+
 A small chat app written in Rattle: a list of chats, message bubbles, replies
 that stream in, and a box to type in. No HTML or JavaScript.
 
