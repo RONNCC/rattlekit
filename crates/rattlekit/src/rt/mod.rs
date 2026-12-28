@@ -234,6 +234,7 @@ impl RtHandler {
 #[cfg(feature = "wry")]
 impl crate::ipc::CommandHandler for RtHandler {
     fn handle(&self, invoke: crate::ipc::Invoke) -> crate::ipc::InvokeResponse {
+        crate::trace(format_args!("command {:?}", invoke.command()));
         match invoke.command() {
             "rk_view" => Ok(self.state.lock().document()),
             "rk_action" => self.action(invoke.payload()),
@@ -647,6 +648,7 @@ impl App {
         let context = crate::Context::from_json(&config, entries.leak(), &[]);
         let on_setup = Arc::clone(&self.state);
         let on_exit = Arc::clone(&self.state);
+        crate::trace(format_args!("opening the window"));
         let result = crate::Builder::new()
             .invoke_handler(RtHandler {
                 state: Arc::clone(&self.state),

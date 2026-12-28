@@ -392,6 +392,7 @@ impl App {
                     );
                     return;
                 }
+                crate::trace(format_args!("message from window {:?}", message.window));
                 if let Some(pool) = &pool {
                     if !pool.dispatch(handler.clone(), acl.clone(), message.window, message.body) {
                         eprintln!("rattlekit: worker pool closed, ipc message dropped");
@@ -1106,6 +1107,7 @@ fn serve(
         .map_or((rest, "/"), |(host, path)| (host, path));
     let local = assets::AssetRequest::new(request.method, host, format!("/{path}"));
     let response = assets::handle(&local, resolver, config);
+    crate::trace(format_args!("page asked for /{path}: {}", response.status));
     rattlekit_runtime::AssetResponse {
         status: response.status,
         headers: response.headers,
